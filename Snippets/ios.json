@@ -1,6 +1,6 @@
 {
   "platform": "ios",
-  "sdkVersion": "0.2.8",
+  "sdkVersion": "0.2.9",
   "language": "swift",
   "requirements": {
     "positioning": {
