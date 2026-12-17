@@ -46,7 +46,18 @@ if [[ "${SKIP_TESTS:-}" == "1" ]]; then
     echo "▸ 테스트 (건너뜀 — SKIP_TESTS=1)"
 else
     echo "▸ 테스트"
-    if swift test >/dev/null 2>&1; then ok "swift test 통과"; else bad "swift test 실패"; fi
+    # 출력은 파일로 받아 두고, 실패하면 실패한 테스트 줄과 끝부분을 보인다 — 예전엔 버려서 CI 에서
+    # 어느 테스트가 실패했는지 알 수 없었다(2026-12-17 v0.2.9 release 1차 실패).
+    TEST_LOG=$(mktemp -t check-release-swift-test)
+    if swift test >"$TEST_LOG" 2>&1; then
+        ok "swift test 통과"
+    else
+        bad "swift test 실패"
+        grep -E "error: -\[|' failed \(|with [1-9][0-9]* failures?" "$TEST_LOG" | head -40 >&2 || true
+        echo "  ── swift test 끝 40줄 ──" >&2
+        tail -n 40 "$TEST_LOG" >&2
+    fi
+    rm -f "$TEST_LOG"
 fi
 
 if [[ $FAIL -ne 0 ]]; then
