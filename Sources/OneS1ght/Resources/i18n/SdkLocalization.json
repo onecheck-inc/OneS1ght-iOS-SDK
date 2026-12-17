@@ -119,6 +119,11 @@
     "ja": "座標送信レート %d回/秒 を適用（サーバー設定）",
     "en": "Position upload rate set to %d/s (server setting)"
   },
+  "coord.uploadIntervalApplied": {
+    "ko": "좌표 전송 간격 %d초 적용 (서버 설정)",
+    "ja": "座標送信間隔 %d秒 を適用（サーバー設定）",
+    "en": "Position upload interval set to %d s (server setting)"
+  },
   "uwb.ready": {
     "ko": "측위 엔진 %@ 준비됨 · DL-TDoA %@",
     "ja": "測位エンジン %@ 準備完了 · DL-TDoA %@",

@@ -151,14 +151,19 @@ struct ResVerify: Codable {
     /// `[String: String]` 디코드가 깨지면서 **이미 배포된 앱의 initialize 가 전부 실패**했다.
     /// 그래서 아래 init 에서 이 항목만 최선노력으로 읽는다 — 못 읽으면 nil 로 두고 넘어간다.
     let remote_config: [String: String]?
+    /// 좌표 전송 간격(초). 콘솔이 정한다 — 지금은 데모 키에만 준다. 없으면 SDK 기본 간격 그대로.
+    /// 1~60 밖이면 SdkDefaults 범위로 접는다. 타입이 어긋나도 초기화를 막지 않는다(nil).
+    let upload_interval_sec: Int?
 
     init(valid: Bool, tenant_code: String?, positioning_enabled: Bool,
-                position_rate_hz: Int?, remote_config: [String: String]?) {
+                position_rate_hz: Int?, remote_config: [String: String]?,
+                upload_interval_sec: Int? = nil) {
         self.valid = valid
         self.tenant_code = tenant_code
         self.positioning_enabled = positioning_enabled
         self.position_rate_hz = position_rate_hz
         self.remote_config = remote_config
+        self.upload_interval_sec = upload_interval_sec
     }
 
     init(from decoder: Decoder) throws {
@@ -170,6 +175,7 @@ struct ResVerify: Codable {
         position_rate_hz = try? c.decode(Int.self, forKey: .position_rate_hz)
         // 설정 자루는 실패해도 초기화를 막지 않는다.
         remote_config = (try? c.decode(LenientStringMap.self, forKey: .remote_config))?.values
+        upload_interval_sec = try? c.decode(Int.self, forKey: .upload_interval_sec)
     }
 }
 
@@ -210,6 +216,9 @@ enum SdkDefaults {
     static let positionRateHz = 4
     static let minRateHz = 1
     static let maxRateHz = 100
+    /// 서버가 좌표 전송 간격을 줄 때 접는 범위(초). 주지 않으면 SessionCoordinator 생성자 값(60초).
+    static let minUploadIntervalSec = 1
+    static let maxUploadIntervalSec = 60
 }
 
 /// 콘솔이 내려주는 관련 키 — SDK 키 하나로 받는다.

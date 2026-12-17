@@ -18,6 +18,21 @@ final class DTOsTests: XCTestCase {
         XCTAssertTrue(res.positioning_enabled)
     }
 
+    // 좌표 전송 간격(초) — 데모 키만 서버가 준다. 타입이 어긋나도 초기화는 막지 않는다.
+    func testDecodeResVerify_uploadInterval() throws {
+        let json = #"{ "valid": true, "positioning_enabled": true, "upload_interval_sec": 2 }"#
+        let res = try JSONDecoder().decode(ResVerify.self, from: Data(json.utf8))
+        XCTAssertEqual(res.upload_interval_sec, 2)
+
+        let wrong = #"{ "valid": true, "positioning_enabled": true, "upload_interval_sec": "2" }"#
+        let res2 = try JSONDecoder().decode(ResVerify.self, from: Data(wrong.utf8))
+        XCTAssertNil(res2.upload_interval_sec)
+        XCTAssertTrue(res2.valid)
+
+        let none = try JSONDecoder().decode(ResVerify.self, from: Data(#"{ "valid": true, "positioning_enabled": true }"#.utf8))
+        XCTAssertNil(none.upload_interval_sec)
+    }
+
     func testDecodeResZoneEvent_withTriggers() throws {
         let json = #"""
         { "accepted": true, "event_id": "evt_a1b2c3",
