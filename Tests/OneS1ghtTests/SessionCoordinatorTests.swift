@@ -351,4 +351,41 @@ final class SessionCoordinatorTests: XCTestCase {
         try await c.prepare()
         XCTAssertEqual(c.positionRateHz, SdkDefaults.maxRateHz)
     }
+
+    // MARK: 좌표 전송 간격 — verify 의 upload_interval_sec(데모 키 2초). 없으면 생성자 값(기본 60초) 그대로.
+
+    private func stubVerify(_ extra: String) {
+        StubURLProtocol.handler = { req in
+            if (req.url?.path ?? "").hasSuffix("/auth/verify") {
+                return (200, Data(("{ \"valid\": true, \"tenant_code\": \"t\", \"positioning_enabled\": true" + extra + " }").utf8))
+            }
+            return (200, Data(#"{ "accepted_count": 0 }"#.utf8))
+        }
+    }
+
+    func testUploadInterval_serverValueApplied() async throws {
+        stubVerify(#", "upload_interval_sec": 2"#)
+        let c = Fixture.coordinator()
+        try await c.prepare()
+        XCTAssertEqual(c.uploadInterval, 2)
+    }
+
+    func testUploadInterval_missingKeepsDefault() async throws {
+        stubVerify("")
+        let c = Fixture.coordinator()
+        try await c.prepare()
+        XCTAssertEqual(c.uploadInterval, 60)
+    }
+
+    func testUploadInterval_outOfRangeClamped() async throws {
+        stubVerify(#", "upload_interval_sec": 0"#)
+        let low = Fixture.coordinator(suite: "uploadLow")
+        try await low.prepare()
+        XCTAssertEqual(low.uploadInterval, TimeInterval(SdkDefaults.minUploadIntervalSec))
+
+        stubVerify(#", "upload_interval_sec": 999"#)
+        let high = Fixture.coordinator(suite: "uploadHigh")
+        try await high.prepare()
+        XCTAssertEqual(high.uploadInterval, TimeInterval(SdkDefaults.maxUploadIntervalSec))
+    }
 }

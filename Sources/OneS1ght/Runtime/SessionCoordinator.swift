@@ -93,6 +93,8 @@ final class SessionCoordinator {
 
     /// 서버가 verify 로 내려준 좌표 전송 주기(Hz)
     var positionRateHz: Int { uploads.positionRateHz }
+    /// 좌표 전송 타이머 간격(초) — 생성자 값, verify 가 upload_interval_sec 를 주면 그 값
+    var uploadInterval: TimeInterval { uploads.flushInterval }
     private(set) var floorState: FloorState?    // setFloorMap 결과 — start 시 provider 에 주입
     private(set) var currentFloor: Floor?        // setFloorMap 이 받은 Floor (floorSession 노출용)
     /// 수신 진단 1회 확인 — 측위 시작 후 이 시간 뒤에 본다.
@@ -206,6 +208,15 @@ final class SessionCoordinator {
         if positionRateHz != SdkDefaults.positionRateHz {
             report(.rateApplied, "rate=\(positionRateHz)",
                    message: SdkLocalized.format("coord.rateApplied", positionRateHz))
+        }
+        // 좌표 전송 간격 — 서버가 줄 때만 바꾼다(지금은 데모 키 2초). 공개 코드는 늘리지 않고 같은 I5001 로 남긴다.
+        if let sec = verified.upload_interval_sec {
+            let n = min(max(sec, SdkDefaults.minUploadIntervalSec), SdkDefaults.maxUploadIntervalSec)
+            uploads.flushInterval = TimeInterval(n)
+            if n != 60 {
+                report(.rateApplied, "upload=\(n)s",
+                       message: SdkLocalized.format("coord.uploadIntervalApplied", n))
+            }
         }
         isPrepared = true
     }

@@ -21,7 +21,8 @@ final class UploadPipeline {
     private let reporter: SdkReporter
     private let owner: () -> Owner?
     private let flushThreshold: Int
-    private let flushInterval: TimeInterval
+    /// 전송 타이머 간격(초) — 생성자 값으로 시작, verify 가 upload_interval_sec 를 주면 그 값. 다음 beginSession 부터 적용.
+    var flushInterval: TimeInterval
     private(set) var buffer: TrajectoryBuffer!
     private var flushTimer: Timer?
 
