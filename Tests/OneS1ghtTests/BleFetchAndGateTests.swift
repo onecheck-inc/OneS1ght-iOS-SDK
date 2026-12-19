@@ -11,14 +11,21 @@ import XCTest
 final class BleFetchAndGateTests: XCTestCase {
 
     override func setUp() async throws {
+        try await super.setUp()
+        URLProtocol.registerClass(StubURLProtocol.self)
         StubURLProtocol.reset()
         FloorSession.uwbBlockOverride = nil
+        await OneS1ght.reset()
     }
 
     override func tearDown() async throws {
         FloorSession.uwbBlockOverride = nil
         FloorSession.bleProviderFactory = { BleFloorProvider.makeDefault() }
         await OneS1ght.reset()
+        OneS1ght.identify(profileId: nil)
+        URLProtocol.unregisterClass(StubURLProtocol.self)
+        StubURLProtocol.reset()
+        try await super.tearDown()
     }
 
     // MARK: - 응답 읽기
@@ -145,8 +152,8 @@ final class BleFetchAndGateTests: XCTestCase {
 
     private func initialized(anchors: String) async throws -> FloorSession {
         Fixture.route(["/positioning/ble-anchors": (200, anchors), "/config": (200, #"{ "geo_sdk_key": "k" }"#)])
-        try await OneS1ght.initialize(sdkKey: "ock_sdk_test", baseURL: Fixture.baseURL, session: makeStubSession())
-        try await OneS1ght.identify(profileId: "pf_1")
+        try await OneS1ght.initialize(sdkKey: "ock_sdk_test", baseURL: Fixture.baseURL)
+        OneS1ght.identify(profileId: "pf_1")
         return try OneS1ght.floorSession()
     }
 

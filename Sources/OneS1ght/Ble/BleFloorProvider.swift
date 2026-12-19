@@ -85,7 +85,7 @@ final class BleFloorProvider: PositioningProvider {
     ///   - motion: 좌표 계산이 쓸 움직임 입력을 새로 만든다.
     init(anchors: @escaping () -> [BleAnchorFloor],
          scanner: BleScanner,
-         ticker: BleTicker = TaskBleTicker(),
+         ticker: BleTicker? = nil,
          nowMs: @escaping () -> Int64 = { BleClock.nowMs() },
          radioMap: ((String, String) async throws -> ResRadioMap?)? = nil,
          motion: (() -> MotionSource)? = nil,
@@ -95,7 +95,7 @@ final class BleFloorProvider: PositioningProvider {
          }) {
         self.anchors = anchors
         self.scanner = scanner
-        self.ticker = ticker
+        self.ticker = ticker ?? TaskBleTicker()
         self.nowMs = nowMs
         self.radioMap = radioMap
         self.motion = motion

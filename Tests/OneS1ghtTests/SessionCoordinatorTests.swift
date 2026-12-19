@@ -73,9 +73,10 @@ final class SessionCoordinatorTests: XCTestCase {
 
         XCTAssertTrue(c.isPrepared)                              // 세션 가능
         XCTAssertFalse(provider.isRunning)                       // 측위는 아직
-        // buildings 는 부르지 않는다 — /config 는 prepare() 가 키 해석을 위해 더한 호출(Task 5)
+        // buildings 는 부르지 않는다 — /config 는 prepare() 가 키 해석을 위해 더한 호출(Task 5),
+        // /positioning/ble-anchors 는 UWB 를 못 쓰는 폰이 층을 찾을 등록 BLE 기기 목록(2026-12-19, Android 와 같다)
         XCTAssertEqual(StubURLProtocol.requests.map(\.path),
-                       ["/api/sdk/v1/auth/verify", "/api/sdk/v1/config"])
+                       ["/api/sdk/v1/auth/verify", "/api/sdk/v1/config", "/api/sdk/v1/positioning/ble-anchors"])
         // verify 는 키 검증만 — 클라이언트 정보를 싣지 않는다
         let body = try JSONSerialization.jsonObject(
             with: XCTUnwrap(StubURLProtocol.requests[0].body)) as? [String: Any]
