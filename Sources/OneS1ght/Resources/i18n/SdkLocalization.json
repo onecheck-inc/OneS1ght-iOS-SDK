@@ -378,5 +378,15 @@
     "ko": "BLE 전파지도를 받지 못했습니다: floor %@ — 잠시 뒤 다시 받습니다",
     "en": "BLE radio map fetch failed: floor %@ — retrying shortly",
     "ja": "BLE 電波マップを取得できませんでした: floor %@ — しばらくして再取得します"
+  },
+  "ble.anchorsReloaded": {
+    "ko": "BLE 등록 기기 변경 반영: 등록 기기 %d대 · 층 %d개 (스캔은 그대로)",
+    "en": "BLE registered devices updated: %d devices · %d floors (scan kept running)",
+    "ja": "BLE 登録機器の変更を反映: 登録機器 %d台 · 階 %d件 (スキャンは継続)"
+  },
+  "ble.anchorsWithoutMac": {
+    "ko": "BLE 등록 기기 %d대는 MAC 이 없거나 읽을 수 없어 쓰지 않습니다 — 콘솔에서 MAC 을 넣어 주세요",
+    "en": "%d BLE registered devices have no readable MAC and are ignored — add the MAC in the console",
+    "ja": "BLE 登録機器 %d台は MAC がないか読めないため使用しません — コンソールで MAC を入力してください"
   }
 }

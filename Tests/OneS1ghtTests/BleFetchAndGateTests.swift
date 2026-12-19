@@ -22,6 +22,7 @@ final class BleFetchAndGateTests: XCTestCase {
         FloorSession.uwbBlockOverride = nil
         FloorSession.bleProviderFactory = { BleFloorProvider.makeDefault() }
         await OneS1ght.reset()
+        FloorSession.shared.clearProvidersForTest()   // 다음 테스트가 자기 Spy 로 시작하게
         OneS1ght.identify(profileId: nil)
         URLProtocol.unregisterClass(StubURLProtocol.self)
         StubURLProtocol.reset()
@@ -183,6 +184,57 @@ final class BleFetchAndGateTests: XCTestCase {
         } catch let e as SdkError {
             XCTAssertEqual(e, .osVersionTooLow)
         }
+        XCTAssertEqual(spy.starts, 0)
+    }
+
+    /// begin() 마다 목록을 새로 받는다 — 앱을 켜 둔 채(측위는 안 하는 동안) 콘솔에서 바꾼 것도 반영한다.
+    func testNoUwb_beginRefetchesTheListEveryTime() async throws {
+        let spy = SpyProvider()
+        FloorSession.bleProviderFactory = { spy }
+        FloorSession.uwbBlockOverride = .some(.deviceNotSupported)
+        let session = try await initialized(anchors: #"{ "floors": [ { "building_id": "b-1", "floor_id": "3", "anchors": [ { "id": 1, "name": "A", "mac": "02:00:00:00:03:01" } ] } ] }"#)
+        XCTAssertEqual(Fixture.requests(endingWith: "/positioning/ble-anchors").count, 1)
+
+        try await session.begin()
+        XCTAssertEqual(Fixture.requests(endingWith: "/positioning/ble-anchors").count, 2)
+        await session.end()
+
+        Fixture.route(["/positioning/ble-anchors": (200, #"{ "floors": [ { "building_id": "b-1", "floor_id": "5", "anchors": [ { "id": 9, "name": "Z", "mac": "02:00:00:00:05:01" } ] } ] }"#),
+                       "/config": (200, #"{ "geo_sdk_key": "k" }"#)])
+        try await session.begin()
+        XCTAssertEqual(Fixture.requests(endingWith: "/positioning/ble-anchors").count, 3)
+        XCTAssertEqual(OneS1ght.coordinatorRef?.bleAnchorFloors?.map(\.floorId), ["5"])
+        XCTAssertEqual(spy.starts, 2)
+    }
+
+    /// begin() 때 못 받으면 받아 둔 목록으로 시작한다.
+    func testNoUwb_beginFetchFailure_usesTheCachedList() async throws {
+        let spy = SpyProvider()
+        FloorSession.bleProviderFactory = { spy }
+        FloorSession.uwbBlockOverride = .some(.deviceNotSupported)
+        let session = try await initialized(anchors: #"{ "floors": [ { "building_id": "b-1", "floor_id": "3", "anchors": [ { "id": 1, "name": "A", "mac": "02:00:00:00:03:01" } ] } ] }"#)
+
+        Fixture.route(["/positioning/ble-anchors": (500, "{}"), "/config": (200, #"{ "geo_sdk_key": "k" }"#)])
+        try await session.begin()
+
+        XCTAssertEqual(spy.starts, 1)
+        XCTAssertEqual(OneS1ght.coordinatorRef?.bleAnchorFloors?.map(\.floorId), ["3"])
+    }
+
+    /// 이 경로가 없는 옛 서버(404)는 다시 묻지 않는다 — 등록 기기 없음과 같다(Android 와 같다).
+    func testNoUwb_oldServer404_isNotAskedAgainOnBegin() async throws {
+        let spy = SpyProvider()
+        FloorSession.bleProviderFactory = { spy }
+        FloorSession.uwbBlockOverride = .some(.osVersionTooLow)
+        Fixture.route(["/positioning/ble-anchors": (404, #"{ "detail": "Not Found" }"#), "/config": (200, #"{ "geo_sdk_key": "k" }"#)])
+        try await OneS1ght.initialize(sdkKey: "ock_sdk_test", baseURL: Fixture.baseURL)
+        OneS1ght.identify(profileId: "pf_1")
+        let session = try OneS1ght.floorSession()
+
+        for _ in 0..<2 {
+            do { try await session.begin(); XCTFail("등록 기기가 없는데 시작됨") } catch let e as SdkError { XCTAssertEqual(e, .osVersionTooLow) }
+        }
+        XCTAssertEqual(Fixture.requests(endingWith: "/positioning/ble-anchors").count, 1)
         XCTAssertEqual(spy.starts, 0)
     }
 

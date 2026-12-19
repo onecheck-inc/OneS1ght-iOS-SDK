@@ -48,12 +48,13 @@ struct BleAnchorFloor: Decodable, Equatable {
     }
 }
 
-/// 등록된 고정 BLE 기기 하나. 스캔 결과와는 `mac` 과 `name`(기기가 광고하는 이름)으로 맞춘다 —
-/// iPhone 은 스캔에서 기기 주소를 주지 않아 광고 안에 든 MAC → 이름 순으로 맞춘다.
+/// 등록된 고정 BLE 기기 하나. 스캔 결과와는 `mac` 으로 맞춘다 — iPhone 은 스캔에서 기기 주소를 주지 않아 광고 안에 든
+/// MAC 으로 맞추고, 광고에 MAC 이 없는 기기(AN500)는 광고에 실린 이름을 `name`(디바이스 이름)과 맞춘다(BleAnchorMatcher).
 struct BleAnchor: Decodable, Equatable {
     let id: Int64
+    /// 디바이스 이름 — 콘솔에서 붙인 별칭.
     let name: String
-    /// 모르면 nil.
+    /// 콘솔은 반드시 받는다(보안). 옛 데이터라 없거나 읽을 수 없으면 이 기기는 맞추지 않는다.
     let mac: String?
     let x: Double?
     let y: Double?

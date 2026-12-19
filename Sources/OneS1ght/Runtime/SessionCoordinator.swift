@@ -176,6 +176,7 @@ final class SessionCoordinator {
         }
         liveStream.onLog = { [weak self] level, line in self?.log(level, line) }
         liveStream.onChange = { [weak self] change in self?.deliverConfigChange(change) }
+        liveStream.onBleChange = { [weak self] change in self?.handleBleChange(change) }
     }
 
     // MARK: - 라이프사이클 (도식 1~5)
@@ -229,15 +230,79 @@ final class SessionCoordinator {
     /// 빈 목록 = 등록된 기기 없음(이 경로가 없는 옛 서버 포함). Android `SessionCoordinator.bleAnchorFloors` 와 같다.
     private(set) var bleAnchorFloors: [BleAnchorFloor]?
 
+    /// 이 경로가 없는 옛 서버였다(404) — 등록된 기기가 없는 것과 같고, 다시 묻지 않는다.
+    private var bleAnchorsUnsupported = false
+
     /// 등록된 고정 BLE 기기 목록을 받는다 — 한 번 받았으면 다시 받지 않는다. **초기화를 막지 않는다.**
     func loadBleAnchorsIfNeeded() async {
         guard bleAnchorFloors == nil else { return }
+        await fetchBleAnchors()
+    }
+
+    /// 등록된 고정 BLE 기기 목록을 **새로** 받는다(받아 둔 것이 있어도) — begin() 과 콘솔 변경(`ble.changed`·재동기화)이 부른다.
+    /// 못 받으면 받아 둔 목록을 그대로 둔다. 이 경로가 없는 옛 서버면 묻지 않는다.
+    func refreshBleAnchors() async {
+        guard !bleAnchorsUnsupported else { return }
+        await fetchBleAnchors()
+    }
+
+    private func fetchBleAnchors() async {
         do {
             bleAnchorFloors = try await api.bleAnchors().floors
         } catch ApiError.notFound {
             bleAnchorFloors = []          // 이 경로가 없는 옛 서버 — 등록된 기기가 없는 것과 같다
+            bleAnchorsUnsupported = true
         } catch {
             log(.warn, "ble anchors unavailable: \(type(of: error))")
+        }
+    }
+
+    // 콘솔 변경을 BLE provider 에 잇는 자리 — 받는 것은 늘 하나, 받는 중에 온 것은 끝난 뒤 한 번 더.
+    private var bleReloadTask: Task<Void, Never>?
+    private var bleReloadAgain = false
+    /// 아직 반영하지 않은 `ble.changed` 가 있다 — 전파지도까지 다시 받게 한다(재동기화만이면 잊기만 한다).
+    private var pendingBleChanged = false
+
+    /// 지금 등록 목록을 다시 받는 중인가 — 테스트가 끝을 기다린다.
+    var isReloadingBleAnchors: Bool { bleReloadTask != nil }
+
+    /// 콘솔에서 BLE 등록 기기·전파지도가 바뀌었다(`ble.changed` — SDK 내부 신호). 스트림이 메인에서 부른다.
+    /// 종류(kind)와 상관없이 등록 목록과 전파지도를 모두 다시 받는다 — 이벤트는 테넌트 전체로 오고 층을 싣지 않는다.
+    func handleBleChange(_ change: BleChange) {
+        log(.info, "live: ble.changed kind=\(change.kind == .radioMap ? "radio_map" : "anchors")")
+        scheduleBleReload(changed: true)
+    }
+
+    /// 등록 목록을 다시 받아 BLE provider 에 반영한다.
+    ///
+    /// · `changed`(`ble.changed`) — 받아 둔 전파지도를 모두 버리고, 잡은 층은 지금 다시 받아 좌표 계산을 새로 시작한다.
+    /// · 재동기화(재연결·놓친 이벤트) — 받아 둔 전파지도는 잊기만 한다(다음에 그 층을 잡을 때 다시 받는다). 도는 계산은
+    ///   그대로 둔다: 재연결은 층 지정·화면 복귀마다 일어나는데, 그때마다 계산을 다시 차리면 좌표가 끊긴다.
+    /// · **BLE provider 로 측위 중일 때만 받는다.** 목록은 BLE provider 만 쓰고, 측위를 켤 때(begin)마다 새로 받는다 —
+    ///   UWB 폰이나 측위를 안 하는 동안에는 재연결마다 서버를 두드릴 까닭이 없다.
+    /// · 받는 중에 또 오면 접어 두었다가 끝난 뒤 한 번 더 받는다(동시에 둘을 받지 않는다). 못 받으면 받아 둔 목록 그대로다 —
+    ///   그래도 전파지도는 위 규칙대로 다시 받게 한다.
+    private func scheduleBleReload(changed: Bool) {
+        guard isRunning, provider is BleAnchorsReloadable else { return }
+        if changed { pendingBleChanged = true }
+        if bleReloadTask != nil {
+            bleReloadAgain = true
+            return
+        }
+        bleReloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            repeat {
+                self.bleReloadAgain = false
+                let changed = self.pendingBleChanged
+                self.pendingBleChanged = false
+                await self.refreshBleAnchors()
+                if Task.isCancelled { break }
+                // 받는 사이 측위가 끝났거나 다른 provider 로 바뀌었으면 넘긴다 — 다음 begin 이 새로 받는다.
+                if self.isRunning, let p = self.provider as? BleAnchorsReloadable {
+                    p.reloadAnchors(radioMaps: changed ? .refetch : .forget)
+                }
+            } while self.bleReloadAgain && !Task.isCancelled
+            self.bleReloadTask = nil
         }
     }
 
@@ -703,6 +768,7 @@ final class SessionCoordinator {
     /// 코디네이터를 버리기 전 정리. stop() 은 층이 남아 있으면 스트림을 일부러 살려 두므로,
     /// 참조를 놓는 쪽에서 이걸 부르지 않으면 열린 연결이 다음 재연결 회차까지 남는다.
     func teardown() {
+        bleReloadTask?.cancel()
         liveStream.detach()
         removeLifecycleObservers()
     }
@@ -713,7 +779,10 @@ final class SessionCoordinator {
         // 있는 일이 없다(재초기화 전까지 — S16). 재동기화는 그 사이 도면이 바뀌었을 수 있다는 뜻이다.
         switch change {
         case .planChanged(let floorId): spaceClient?.invalidatePlan(floorId: floorId)
-        case .resyncNeeded:             spaceClient?.invalidatePlan(floorId: nil)
+        case .resyncNeeded:
+            spaceClient?.invalidatePlan(floorId: nil)
+            // 놓친 사이 BLE 등록 기기가 바뀌었을 수 있다 — `ble.changed` 와 같이 다시 받는다(고객사에게는 그대로 넘긴다).
+            scheduleBleReload(changed: false)
         default: break
         }
         onConfigChange?(change)

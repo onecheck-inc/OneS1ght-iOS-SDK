@@ -80,7 +80,8 @@ public final class FloorSession {
     /// - UWB 를 쓸 수 있는 기기(iOS 27 이상 + UWB(DL-TDoA) 지원) → 내장 UWB 측위. **이때 BLE 는 보지 않는다.**
     /// - UWB 를 못 쓰는 기기(iOS 27 미만, 또는 UWB 미지원) → 콘솔에 등록된 고정 BLE 기기가 있으면 BLE 로 간다.
     ///   BLE 스캔으로 층을 찾아 `onFloorDetected` 로 알리고, 그 층에 BLE 전파지도가 있으면 좌표도 낸다(없으면 층만).
-    ///   이 경우 구역 이벤트는 아직 나오지 않는다. Android `FloorSession.begin()` 과 같은 규칙이다.
+    ///   이 경우 구역 이벤트는 아직 나오지 않는다. 등록 기기 목록은 begin 마다 새로 받고, 측위 중에 콘솔에서 바꾸면
+    ///   앱을 다시 켜지 않아도 반영된다. Android `FloorSession.begin()` 과 같은 규칙이다.
     /// - UWB 를 못 쓰고 등록된 BLE 기기도 없으면 전과 같은 오류다 — iOS 27 미만 → `.osVersionTooLow` ·
     ///   UWB 미지원 → `.deviceNotSupported`.
     /// - throws: .notInitialized / .notIdentified / .deviceNotSupported / .osVersionTooLow
@@ -88,7 +89,8 @@ public final class FloorSession {
         if let blocked = Self.uwbBlockReason() {
             // UWB 를 못 쓰는 기기 — 등록된 고정 BLE 기기가 있을 때만 BLE 로 간다. 없으면 전과 같은 오류다.
             guard let coordinator else { throw blocked }
-            if coordinator.isPrepared { await coordinator.loadBleAnchorsIfNeeded() }  // 초기화 때 못 받았으면 한 번 더
+            // 켤 때마다 새로 받는다 — 앱을 켜 둔 채(측위는 안 하는 동안) 콘솔에서 바꾼 것도 반영한다. 못 받으면 받아 둔 목록이다.
+            if coordinator.isPrepared { await coordinator.refreshBleAnchors() }
             guard let floors = coordinator.bleAnchorFloors, !floors.isEmpty else { throw blocked }
             let ble = bleProvider ?? Self.bleProviderFactory()
             bleProvider = ble
@@ -205,6 +207,12 @@ public final class FloorSession {
     private var builtInProvider: PositioningProvider?    // 내장 provider 재사용 (재시작 대비)
     /// UWB 를 못 쓰는 기기가 쓰는 BLE provider — 마찬가지로 한 번 만들어 재사용한다.
     private var bleProvider: PositioningProvider?
+
+    /// 테스트 전용 — 재사용하는 provider 를 비운다(싱글턴이라 앞 테스트의 provider 가 남는다). Android `clearForTest()` 자리.
+    func clearProvidersForTest() {
+        builtInProvider = nil
+        bleProvider = nil
+    }
 
     /// 세션 싱글턴 — floorSession() 만 접근.
     static let shared = FloorSession()

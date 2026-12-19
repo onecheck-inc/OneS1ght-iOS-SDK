@@ -285,9 +285,10 @@ final class BleFloorProviderFloorTests: XCTestCase {
         XCTAssertTrue(recorder.floors.isEmpty)
     }
 
-    /// iPhone 은 주소가 없다 — 광고 이름으로 맞춘다(띄어쓰기·대소문자 무시).
+    /// iPhone 은 주소가 없다 — 광고 안에 MAC 이 없으면 디바이스 이름으로 맞춘다(띄어쓰기·대소문자 무시).
     func testNameOnlyAdvertsDecideTheFloor() {
-        let p = provider([BleAnchorFloor(buildingId: "b-1", floorId: "14", anchors: [BleAnchor(id: 1, name: "AN500:03:64")])])
+        let p = provider([BleAnchorFloor(buildingId: "b-1", floorId: "14",
+                                         anchors: [BleAnchor(id: 1, name: "AN500:03:64", mac: "02:00:00:00:14:01")])])
         p.start()
         for _ in 0..<2 {
             scanner.hear(name: "an500:03:64")

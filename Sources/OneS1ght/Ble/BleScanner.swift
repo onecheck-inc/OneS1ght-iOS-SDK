@@ -3,7 +3,7 @@
 //  주변 BLE 광고를 듣는다 — Android `BleScanner.kt` 와 같은 계약, iPhone 은 CoreBluetooth 로 채운다.
 //
 //  · 받는 것: 광고 하나마다 이름·제조사 데이터·서비스 데이터·세기. iPhone 은 기기 주소(MAC)를 주지 않는다 —
-//    등록 기기와는 광고 안에 든 MAC → 광고 이름 순으로 맞춘다(BleAnchorMatcher).
+//    등록 기기와는 광고 안에 든 MAC → 디바이스 이름 순으로 맞춘다(BleAnchorMatcher).
 //  · iBeacon 광고는 CoreBluetooth 가 걸러서 주지 않는다(Apple 정책). 앵커는 이름이 실린 일반 광고로 맞춘다
 //    (2026-12-18 실측: iPhone 12 에서 AN500 이름·TV 광고 안 MAC 으로 5대 다 맞음).
 //  · 앞 화면 전용이다. 같은 기기의 광고를 매번 받으려고 AllowDuplicates 를 켠다(배경에서는 iOS 가 무시한다).
