@@ -1,0 +1,123 @@
+//
+//  BleAnchorMatcher.swift
+//  스캔으로 들은 광고가 「등록된 고정 BLE 기기 중 어느 것인가」를 가린다 — Android `BleAnchorMatcher.kt` 와 같다.
+//
+//  등록 정보는 이름과 MAC 둘뿐이다(콘솔 `/positioning/ble-anchors`). 맞추는 순서:
+//    ① 스캔이 준 기기 주소 = 등록 MAC
+//    ② 광고 안(제조사 데이터·서비스 데이터)에 등록 MAC 이 들어 있다 — 주소를 바꿔 가며 광고하는 기기가
+//       진짜 MAC 을 데이터에 싣는 경우. 바이트 순서는 기기마다 달라 앞·뒤 두 방향을 다 본다
+//    ③ 광고 이름 = 등록 이름(띄어쓰기·대소문자 무시)
+//
+//  ②·③ 은 Android·iOS 공통 규칙이다 — iOS 는 스캔에서 기기 주소를 주지 않아 ① 을 쓸 수 없다(address 는 nil).
+//  상태가 없고 CoreBluetooth 를 쓰지 않는다(맥 테스트로 그대로 돈다).
+//
+
+import Foundation
+
+/// 스캔으로 들은 광고 한 건 — 맞추는 데 쓰는 것만 담는다.
+struct BleAdvert {
+    /// 스캔이 준 기기 주소(`AA:BB:CC:DD:EE:FF`). 모르면 nil(iOS 는 늘 nil).
+    let address: String?
+    /// 광고에 실린 이름. 없으면 nil.
+    let name: String?
+    /// 광고에 실린 제조사 데이터·서비스 데이터 덩어리들.
+    let dataBlocks: [Data]
+    /// 수신 세기(dBm).
+    let rssi: Int
+    /// 수신 시각 — 단조 시계 ms(`BleClock`). 콜백이 늦게 와도 실제로 받은 때다.
+    let atMs: Int64
+}
+
+/// - Parameter floors: 등록 목록. 결과의 층 번호·기기 번호는 이 목록의 순서다.
+final class BleAnchorMatcher {
+
+    /// 알아본 기기 — [floor] 번째 층의 [anchor] 번째 기기.
+    struct Hit: Equatable {
+        let floor: Int
+        let anchor: Int
+    }
+
+    private var byMac: [Int64: Hit] = [:]
+
+    /// 광고 안에서 찾을 값 — 등록 MAC 과 그 바이트를 뒤집은 것.
+    private var byMacInData: [Int64: Hit] = [:]
+
+    /// 같은 이름이 여러 층에 등록될 수 있다 — 그러면 그 층들 모두에 들린 것으로 친다.
+    private var byName: [String: [Hit]] = [:]
+
+    init(floors: [BleAnchorFloor]) {
+        for (f, floor) in floors.enumerated() {
+            for (a, anchor) in floor.anchors.enumerated() {
+                let hit = Hit(floor: f, anchor: a)
+                if let mac = BleAnchorMatcher.parseMac(anchor.mac) {
+                    if byMac[mac] == nil { byMac[mac] = hit }
+                    if byMacInData[mac] == nil { byMacInData[mac] = hit }
+                    let rev = BleAnchorMatcher.reversed(mac)
+                    if byMacInData[rev] == nil { byMacInData[rev] = hit }
+                }
+                let key = BleAnchorMatcher.nameKey(anchor.name)
+                if !key.isEmpty { byName[key, default: []].append(hit) }
+            }
+        }
+    }
+
+    /// 이 광고가 등록 기기의 것이면 그 기기(들), 아니면 빈 목록.
+    func match(_ adv: BleAdvert) -> [Hit] {
+        if let address = BleAnchorMatcher.parseMac(adv.address), let hit = byMac[address] { return [hit] }
+        if !byMacInData.isEmpty {
+            for block in adv.dataBlocks {
+                if let hit = findMac(block) { return [hit] }
+            }
+        }
+        guard let name = adv.name else { return [] }
+        return byName[BleAnchorMatcher.nameKey(name)] ?? []
+    }
+
+    /// 덩어리 안의 연속 6바이트가 등록 MAC(앞 방향 또는 뒤집힌 것)이면 그 기기.
+    private func findMac(_ block: Data) -> Hit? {
+        if block.count < BleAnchorMatcher.macBytes { return nil }
+        var window: Int64 = 0
+        for (i, byte) in block.enumerated() {
+            window = ((window << 8) | Int64(byte)) & BleAnchorMatcher.macMask
+            if i >= BleAnchorMatcher.macBytes - 1, let hit = byMacInData[window] { return hit }
+        }
+        return nil
+    }
+
+    private static let macBytes = 6
+    private static let macMask: Int64 = 0xFFFF_FFFF_FFFF
+
+    /// `AA:BB:CC:DD:EE:FF`(대소문자·구분자 `:` `-` 무관) → 48비트 값. 모양이 다르면 nil.
+    static func parseMac(_ text: String?) -> Int64? {
+        guard let text else { return nil }
+        var value: Int64 = 0
+        var digits = 0
+        for c in text.utf16 {
+            if c == 0x3A || c == 0x2D { continue }   // ':' '-'
+            let d = KChar.digit16(c)
+            if d < 0 { return nil }
+            value = (value << 4) | Int64(d)
+            digits += 1
+            if digits > macBytes * 2 { return nil }
+        }
+        return digits == macBytes * 2 ? value : nil
+    }
+
+    private static func reversed(_ mac: Int64) -> Int64 {
+        var out: Int64 = 0
+        var rest = UInt64(bitPattern: mac)
+        for _ in 0..<macBytes {
+            out = (out << 8) | Int64(rest & 0xFF)
+            rest >>= 8
+        }
+        return out
+    }
+
+    /// 이름 비교용 — 띄어쓰기를 빼고 소문자로(Kotlin `isWhitespace` · `lowercaseChar` 와 같은 규칙).
+    static func nameKey(_ name: String) -> String {
+        var units: [UInt16] = []
+        units.reserveCapacity(name.utf16.count)
+        for c in name.utf16 where !KChar.isWhitespace(c) { units.append(KChar.lowercase(c)) }
+        return String(decoding: units, as: UTF16.self)
+    }
+}
