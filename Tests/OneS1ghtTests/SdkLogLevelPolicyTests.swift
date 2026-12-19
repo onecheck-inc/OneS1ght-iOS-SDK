@@ -39,6 +39,7 @@ final class SdkLogLevelPolicyTests: XCTestCase {
             .zonesEmpty,            // 구역이 없을 뿐 — 지도는 그대로 뜬다
             .floorNotDetected, .zoneMappingFailed, .areaJudgeFailed,
             .locatorNotReceived, .pendingDropped,
+            .radioMapUnavailable,   // 전파지도 없는 층 — 층은 알린다(BLE)
         ] {
             XCTAssertNotEqual(code.level, .error, "\(code.rawValue) 는 고장이 아니다")
         }
@@ -64,6 +65,7 @@ final class SdkLogLevelPolicyTests: XCTestCase {
             .positioningDisabled, .permissionDenied, .bluetoothOff, .floorNotSet, .locatorsMissing,
             .sessionIdMissing, .zonesEmpty, .noPositionFix, .floorNotDetected,
             .zoneMappingFailed, .areaJudgeFailed, .locatorNotReceived, .pendingDropped,
+            .radioMapUnavailable,
             .notInitialized, .invalidKey, .notIdentified, .keyUnavailable,
             .locatorsFetchFailed, .floorIdMismatch, .uwbSessionFailed,
             .network, .server, .unprocessable, .forbidden, .decoding,

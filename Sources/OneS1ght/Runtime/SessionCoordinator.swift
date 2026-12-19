@@ -218,7 +218,32 @@ final class SessionCoordinator {
                        message: SdkLocalized.format("coord.uploadIntervalApplied", n))
             }
         }
+        // 등록된 고정 BLE 기기 목록 — UWB 를 못 쓰는 폰이 층을 찾는 재료. 못 받아도 초기화는 통과한다.
+        await loadBleAnchorsIfNeeded()
         isPrepared = true
+    }
+
+    // MARK: - BLE (UWB 를 못 쓰는 폰)
+
+    /// 콘솔에 등록된 고정 BLE 기기 목록(건물·층별). nil = 아직 못 받음(다음 begin 이 다시 받는다) ·
+    /// 빈 목록 = 등록된 기기 없음(이 경로가 없는 옛 서버 포함). Android `SessionCoordinator.bleAnchorFloors` 와 같다.
+    private(set) var bleAnchorFloors: [BleAnchorFloor]?
+
+    /// 등록된 고정 BLE 기기 목록을 받는다 — 한 번 받았으면 다시 받지 않는다. **초기화를 막지 않는다.**
+    func loadBleAnchorsIfNeeded() async {
+        guard bleAnchorFloors == nil else { return }
+        do {
+            bleAnchorFloors = try await api.bleAnchors().floors
+        } catch ApiError.notFound {
+            bleAnchorFloors = []          // 이 경로가 없는 옛 서버 — 등록된 기기가 없는 것과 같다
+        } catch {
+            log(.warn, "ble anchors unavailable: \(type(of: error))")
+        }
+    }
+
+    /// 한 층의 BLE 전파지도 — BLE provider 가 층을 잡은 뒤 부른다.
+    func radioMap(buildingId: String, floorId: String) async throws -> ResRadioMap {
+        try await api.radioMap(buildingId: buildingId, floorId: floorId)
     }
 
     /// FloorSession.begin() 의 순단 회복이 부른다 — `/config` 가 실패했던 경우에만 재시도.

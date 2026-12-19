@@ -113,6 +113,9 @@ public enum SdkErrorCode: String, Sendable, CaseIterable {
     /// 엔진이 준 영역 이름에 대응하는 콘솔 존이 없다 — 그 영역의 진출입이 서버로 가지 않는다.
     /// 이름이 유일한 연결고리라(엔진 이벤트에 존 ID 가 없다) 여기가 끊기면 시책이 안 돈다. (WARN)
     case zoneMappingFailed   = "E3009"
+    /// 층은 BLE 로 잡았는데 **그 층의 BLE 전파지도가 없거나 쓸 수 없다** — 좌표는 나오지 않고 층만 알린다(UWB 를 못 쓰는 폰).
+    /// 고장이 아니다(아직 전파지도를 만들지 않은 층일 수 있다). 사유는 문맥의 `reason` 에 실린다. Android E3010 과 같다. (WARN)
+    case radioMapUnavailable = "E3010"
 
     // E3005 는 쓰지 않는다. v0.1.14 에서 "층에 도면 없음"에 잠깐 붙였다가 v0.1.15 에서
     // 거뒀다 — 도면이 없는 층은 **정상 구성**이라(산업 현장은 올릴 도면이 아예 없다)
@@ -161,6 +164,7 @@ public enum SdkErrorCode: String, Sendable, CaseIterable {
              .pendingDropped,       // 미전송 좌표 유실
              .floorNotDetected,     // BLE 로 층을 아직 못 찾음
              .zoneMappingFailed,    // 이름이 안 맞아 이벤트 한 건이 버려짐
+             .radioMapUnavailable,  // 전파지도 없는 층 — 층은 알린다
              .areaJudgeFailed,      // 그 회차 판정만 버려짐
              .floorNotSet,          // 층 없이 시작 — BLE 흐름에서는 정상 경로
              .positioningDisabled,  // 테넌트가 **일부러** 꺼 둔 설정
@@ -204,6 +208,7 @@ public enum SdkErrorCode: String, Sendable, CaseIterable {
         case .floorNotDetected:    return "층 미탐지 (BLE 로 층을 못 찾음)"
         case .floorIdMismatch:     return "엔진 층과 콘솔 층 불일치"
         case .zoneMappingFailed:   return "영역 이름에 맞는 콘솔 존 없음"
+        case .radioMapUnavailable: return "층에 BLE 전파지도 없음"
         case .uwbSessionFailed:    return "UWB 세션 실패"
         case .noPositionFix:       return "좌표 미산출"
         case .locatorNotReceived:  return "로케이터 일부 미수신"

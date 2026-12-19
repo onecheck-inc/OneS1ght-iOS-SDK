@@ -27,7 +27,7 @@
   "coord.startIgnored": {
     "ko": "이미 측위 중이라 시작 요청을 넘깁니다",
     "ja": "すでに測位中のため開始要求をスキップします",
-    "en": "Already positioning \u2014 start request ignored"
+    "en": "Already positioning — start request ignored"
   },
   "coord.engineRetry": {
     "ko": "측위 엔진이 스스로 멈췄습니다 — %d/%d번째로 %d초 뒤 다시 켭니다",
@@ -348,5 +348,35 @@
     "ko": "엔진이 아직 내려가는 중 — 정지가 끝나면 이어서 시작합니다",
     "en": "Engine still stopping - will start once it finishes",
     "ja": "エンジンが停止中 - 停止完了後に開始します"
+  },
+  "ble.floorSearch": {
+    "ko": "BLE 층 탐지 시작: 등록 기기 %d대 · 층 %d개",
+    "en": "BLE floor detection started: %d registered devices · %d floors",
+    "ja": "BLE 階検出を開始: 登録機器 %d台 · 階 %d件"
+  },
+  "ble.floorDetected": {
+    "ko": "BLE 층 탐지: floor %@",
+    "en": "BLE floor detected: floor %@",
+    "ja": "BLE 階検出: floor %@"
+  },
+  "ble.floorLost": {
+    "ko": "BLE 층 탐지: 등록 기기가 들리지 않아 층을 다시 찾습니다",
+    "en": "BLE floor detection: registered devices are no longer heard — searching again",
+    "ja": "BLE 階検出: 登録機器が受信できないため階を再検出します"
+  },
+  "ble.positionStart": {
+    "ko": "BLE 좌표 계산 시작: floor %@ · 칸 %d개 · 기기 %d대",
+    "en": "BLE positioning started: floor %@ · %d cells · %d devices",
+    "ja": "BLE 座標計算を開始: floor %@ · セル %d個 · 機器 %d台"
+  },
+  "ble.mapUnavailable": {
+    "ko": "BLE 좌표 계산 안 함: floor %@ 의 전파지도를 쓸 수 없습니다 (%@) — 층만 알립니다",
+    "en": "BLE positioning off: the radio map of floor %@ is not usable (%@) — reporting the floor only",
+    "ja": "BLE 座標計算なし: floor %@ の電波マップを使用できません (%@) — 階のみ通知します"
+  },
+  "ble.mapFetchRetry": {
+    "ko": "BLE 전파지도를 받지 못했습니다: floor %@ — 잠시 뒤 다시 받습니다",
+    "en": "BLE radio map fetch failed: floor %@ — retrying shortly",
+    "ja": "BLE 電波マップを取得できませんでした: floor %@ — しばらくして再取得します"
   }
 }

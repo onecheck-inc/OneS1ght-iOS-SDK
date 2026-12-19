@@ -75,26 +75,60 @@ public final class FloorSession {
 
     // MARK: - 제어
 
-    /// 측위 시작 (매장 진입 시).
+    /// 측위 시작 (매장 진입 시). 어느 방식으로 측위할지는 이때 기기를 보고 한 번 정한다(도중에 바뀌지 않는다).
+    ///
+    /// - UWB 를 쓸 수 있는 기기(iOS 27 이상 + UWB(DL-TDoA) 지원) → 내장 UWB 측위. **이때 BLE 는 보지 않는다.**
+    /// - UWB 를 못 쓰는 기기(iOS 27 미만, 또는 UWB 미지원) → 콘솔에 등록된 고정 BLE 기기가 있으면 BLE 로 간다.
+    ///   BLE 스캔으로 층을 찾아 `onFloorDetected` 로 알리고, 그 층에 BLE 전파지도가 있으면 좌표도 낸다(없으면 층만).
+    ///   이 경우 구역 이벤트는 아직 나오지 않는다. Android `FloorSession.begin()` 과 같은 규칙이다.
+    /// - UWB 를 못 쓰고 등록된 BLE 기기도 없으면 전과 같은 오류다 — iOS 27 미만 → `.osVersionTooLow` ·
+    ///   UWB 미지원 → `.deviceNotSupported`.
     /// - throws: .notInitialized / .notIdentified / .deviceNotSupported / .osVersionTooLow
     public func begin() async throws {
+        if let blocked = Self.uwbBlockReason() {
+            // UWB 를 못 쓰는 기기 — 등록된 고정 BLE 기기가 있을 때만 BLE 로 간다. 없으면 전과 같은 오류다.
+            guard let coordinator else { throw blocked }
+            if coordinator.isPrepared { await coordinator.loadBleAnchorsIfNeeded() }  // 초기화 때 못 받았으면 한 번 더
+            guard let floors = coordinator.bleAnchorFloors, !floors.isEmpty else { throw blocked }
+            let ble = bleProvider ?? Self.bleProviderFactory()
+            bleProvider = ble
+            try await begin(provider: ble)
+            return
+        }
         #if os(iOS)
-        // ⚠️ 이 가드는 지우지 말 것. 지금은 패키지 최소 버전이 iOS 27 이라 형식적이지만,
-        //    엔진 공급사가 배포 타깃을 낮춰 주면 그 순간 실제 방어선이 된다.
-        guard #available(iOS 27.0, *) else { throw SdkError.osVersionTooLow }
-        // 시뮬레이터는 여기서 막힌다 (UWB 칩 없음). 테스트는 begin(provider:) 로 Mock 주입.
-        guard UwbPositioningProvider.isSupported else { throw SdkError.deviceNotSupported }
-        let hub = (builtInProvider as? UwbPositioningProvider) ?? UwbPositioningProvider()
-        builtInProvider = hub
-        // 라이선스는 begin(provider:) 가 넣는다 — 주입 경로도 같은 대우를 받아야 하므로
-        // 한 곳에 모았다. 여기서 또 넣으면 두 자리가 갈라진다.
-        // 구역 이벤트도 delegate(didEmit)로 코어를 거쳐 온다 — 어느 provider 로 시작해도 같은 길이다(K14).
-        hub.onLog = { level, line in OneS1ght.onDebugLog?(level, line) }   // 엔진 로그 → 표준 디버그 훅
-        try await begin(provider: hub)
-        #else
+        if #available(iOS 27.0, *) {
+            let hub = (builtInProvider as? UwbPositioningProvider) ?? UwbPositioningProvider()
+            builtInProvider = hub
+            // 라이선스는 begin(provider:) 가 넣는다 — 주입 경로도 같은 대우를 받아야 하므로
+            // 한 곳에 모았다. 여기서 또 넣으면 두 자리가 갈라진다.
+            // 구역 이벤트도 delegate(didEmit)로 코어를 거쳐 온다 — 어느 provider 로 시작해도 같은 길이다(K14).
+            hub.onLog = { level, line in OneS1ght.onDebugLog?(level, line) }   // 엔진 로그 → 표준 디버그 훅
+            try await begin(provider: hub)
+            return
+        }
+        #endif
         throw SdkError.deviceNotSupported
+    }
+
+    /// 이 기기가 내장(UWB) 측위를 못 쓰는 이유. 쓸 수 있으면 nil.
+    ///
+    /// ⚠️ 이 가드(iOS 27)는 지우지 말 것. 엔진 공급사가 배포 타깃을 낮춰 주면 그 순간 실제 방어선이 된다.
+    ///    시뮬레이터는 여기서 막힌다(UWB 칩 없음) — 테스트는 begin(provider:) 로 Mock 을 넣거나 아래 자리를 바꾼다.
+    static func uwbBlockReason() -> SdkError? {
+        if let override = uwbBlockOverride { return override }
+        #if os(iOS)
+        guard #available(iOS 27.0, *) else { return .osVersionTooLow }
+        return UwbPositioningProvider.isSupported ? nil : .deviceNotSupported
+        #else
+        return .deviceNotSupported
         #endif
     }
+
+    /// 테스트 자리 — nil 이면 실제 기기를 본다. `.some(nil)` = UWB 를 쓸 수 있는 기기로, `.some(e)` = 못 쓰는 기기로 친다.
+    static var uwbBlockOverride: SdkError?? = nil
+
+    /// UWB 를 못 쓰는 기기에서 begin() 이 만드는 BLE provider(층 탐지 + 전파지도가 있으면 좌표). 테스트는 Mock 을 넣는다.
+    static var bleProviderFactory: @MainActor () -> PositioningProvider = { BleFloorProvider.makeDefault() }
 
     /// 측위 시작 (provider 주입) — 앱이 provider 를 직접 들고 화면에 묶을 때(온보딩 앱) 또는 커스텀 provider.
     /// 구역 콜백·일시정지·onFloorDetected 는 어느 provider 든 같은 길(delegate)로 온다.
@@ -169,6 +203,8 @@ public final class FloorSession {
 
     private var coordinator: SessionCoordinator? { OneS1ght.coordinatorRef }
     private var builtInProvider: PositioningProvider?    // 내장 provider 재사용 (재시작 대비)
+    /// UWB 를 못 쓰는 기기가 쓰는 BLE provider — 마찬가지로 한 번 만들어 재사용한다.
+    private var bleProvider: PositioningProvider?
 
     /// 세션 싱글턴 — floorSession() 만 접근.
     static let shared = FloorSession()
