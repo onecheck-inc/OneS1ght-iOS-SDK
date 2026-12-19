@@ -3,6 +3,8 @@
 //  스캔 → 등록 기기 가림 → 층 고름 → `didDetectFloor` 까지, 그리고 전파지도가 있는 층에서는 `didUpdate` 까지
 //  한 줄로 본다. Android `BleFloorProviderTest` 와 같은 경우를 같은 숫자로 본다(iOS 가 사양 — 두 플랫폼이 같게).
 //  스캐너·움직임·서버는 가짜, 시계·되풀이는 손으로 돌린다. 값은 전부 지어낸 것이다.
+//  Android 와 같은 규칙(MAC 으로만 · 흉내 막기 없음 — matchByName: false)으로 돈다. iOS 만의 이름 맞추기·흉내 막기는
+//  testNameOnlyAdvertsDecideTheFloor 와 BleFloorProviderSpoofTests 가 본다.
 //
 
 import XCTest
@@ -87,9 +89,12 @@ final class FakeBleScanner: BleScanner {
     }
 
     /// 이름으로만 들린 광고(iPhone 처럼 주소가 없다).
-    func hear(name: String, rssi: Int = -40) {
-        onAdvert?(BleAdvert(address: nil, name: name, dataBlocks: [], rssi: rssi, atMs: clock()))
+    func hear(name: String, rssi: Int = -40, peripheral: UUID? = nil) {
+        onAdvert?(BleAdvert(address: nil, name: name, dataBlocks: [], rssi: rssi, atMs: clock(), peripheralId: peripheral))
     }
+
+    /// 광고 한 건을 그대로 들려 준다.
+    func hearAdvert(_ adv: BleAdvert) { onAdvert?(adv) }
 
     func fail(_ failure: BleScanFailure) { onFailed?(failure) }
 }
@@ -143,10 +148,10 @@ final class BleFloorProviderFloorTests: XCTestCase {
         logs = []
     }
 
-    private func provider(_ anchors: [BleAnchorFloor]? = nil) -> BleFloorProvider {
+    private func provider(_ anchors: [BleAnchorFloor]? = nil, matchByName: Bool = false) -> BleFloorProvider {
         let list = anchors ?? twoFloors
         let t = ticker!
-        let p = BleFloorProvider(anchors: { list }, scanner: scanner, ticker: t, nowMs: { t.now })
+        let p = BleFloorProvider(anchors: { list }, scanner: scanner, matchByName: matchByName, ticker: t, nowMs: { t.now })
         p.delegate = recorder
         p.logSink = { [weak self] _, line in self?.logs.append(line) }
         return p
@@ -288,7 +293,8 @@ final class BleFloorProviderFloorTests: XCTestCase {
     /// iPhone 은 주소가 없다 — 광고 안에 MAC 이 없으면 디바이스 이름으로 맞춘다(띄어쓰기·대소문자 무시).
     func testNameOnlyAdvertsDecideTheFloor() {
         let p = provider([BleAnchorFloor(buildingId: "b-1", floorId: "14",
-                                         anchors: [BleAnchor(id: 1, name: "AN500:03:64", mac: "02:00:00:00:14:01")])])
+                                         anchors: [BleAnchor(id: 1, name: "AN500:03:64", mac: "02:00:00:00:14:01")])],
+                         matchByName: true)
         p.start()
         for _ in 0..<2 {
             scanner.hear(name: "an500:03:64")
@@ -348,7 +354,7 @@ final class BleFloorProviderPositionTests: XCTestCase {
         let p = BleFloorProvider(
             anchors: { [RadioMapFixture.floor(),
                         BleAnchorFloor(buildingId: "b-1", floorId: "4", anchors: [BleAnchor(id: 3, name: "C", mac: "02:00:00:00:04:01")])] },
-            scanner: scanner, ticker: t, nowMs: { t.now },
+            scanner: scanner, matchByName: false, ticker: t, nowMs: { t.now },
             radioMap: { [weak self] b, f in
                 self?.fetches.append("\(b)/\(f)")
                 return try self?.mapAnswer()

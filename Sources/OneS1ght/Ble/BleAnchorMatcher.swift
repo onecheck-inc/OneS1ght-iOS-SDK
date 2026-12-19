@@ -28,6 +28,9 @@ struct BleAdvert {
     let rssi: Int
     /// 수신 시각 — 단조 시계 ms(`BleClock`). 콜백이 늦게 와도 실제로 받은 때다.
     let atMs: Int64
+    /// 폰이 그 기기에 붙인 식별자(iOS `CBPeripheral.identifier` — 폰마다 다르다). 같은 디바이스 이름을 서로 다른 기기가
+    /// 광고하는지 가리는 데 쓴다(BleFloorProvider ② 이름 겹침). 모르면 nil(Android · 테스트).
+    var peripheralId: UUID? = nil
 }
 
 /// - Parameters:
@@ -45,10 +48,11 @@ final class BleAnchorMatcher {
     /// 없다(MAC 으로만 맞춘다).
     static let matchByNameDefault = true
 
-    /// 알아본 기기 — [floor] 번째 층의 [anchor] 번째 기기.
+    /// 알아본 기기 — [floor] 번째 층의 [anchor] 번째 기기. [byName] = ③ 디바이스 이름으로 맞췄다(MAC 이 아니라).
     struct Hit: Equatable {
         let floor: Int
         let anchor: Int
+        var byName = false
     }
 
     private var byMac: [Int64: Hit] = [:]
@@ -71,7 +75,7 @@ final class BleAnchorMatcher {
                 if byMacInData[rev] == nil { byMacInData[rev] = hit }
                 guard matchByName else { continue }
                 let key = BleAnchorMatcher.nameKey(anchor.name)
-                if !key.isEmpty { byName[key, default: []].append(hit) }
+                if !key.isEmpty { byName[key, default: []].append(Hit(floor: f, anchor: a, byName: true)) }
             }
         }
     }

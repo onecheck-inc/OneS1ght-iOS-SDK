@@ -12,6 +12,12 @@
 //  · 좌표: 층을 잡으면 그 층의 전파지도를 한 번 받아(BleRadioMap) 계산을 돌리고(BlePositionTracker),
 //    `didUpdate` 로 도면 좌표를 올린다. 전파지도가 없거나 쓸 수 없는 층은 층만 알리고 그 사실을 한 번 남긴다(E3010).
 //  · 좌표 계산이 실패하거나 숫자가 아닌 값을 내도 앱으로 번지지 않는다 — 그 층의 좌표만 끄고(E3010) 층은 계속 알린다.
+//  · 흉내 막기(iOS 만 — [matchByName]): iPhone 은 스캔 MAC 을 주지 않아, 광고에 MAC 이 없는 기기(AN500)는 디바이스 이름으로
+//    맞추고 아래 셋으로 지킨다. Android 는 MAC 으로만 맞추므로 셋 다 끈다.
+//    ① 층은 그 층 기기 둘 이상(마스터가 있으면 마스터 포함)이 함께 들려야 정한다 — BleFloorDetector(minHeard).
+//    ② 같은 디바이스 이름을 폰이 본 서로 다른 기기 둘이 함께([nameConflictWindowMs] 안) 광고하면, 그 등록 기기는 세션
+//       동안 버린다(층·좌표 둘 다). 한 번 남긴다(E3011 `name=… ids=n`).
+//    ③ 전파지도와 계속 크게 어긋나는 기기는 세션 동안 좌표 계산에서 뺀다 — BlePositionTracker. 한 번 남긴다(E3011 `reason=outlier`).
 //  · **구역 이벤트는 내지 않는다.**
 //  · 전파지도·계산기 준비는 칸 수에 따라 오래 걸린다 — 메인(앱 화면) 밖에서 하고, 끝난 뒤 메인에서 아직 그 층인지 보고 켠다.
 //  · 상태는 메인 한 스레드에서만 만진다. 스캔·센서 콜백도 메인으로 온다.
@@ -93,6 +99,9 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
 
     private let anchors: () -> [BleAnchorFloor]
     private let scanner: BleScanner
+    /// 디바이스 이름으로도 맞추고 흉내 막기(①②③)를 켠다 — iOS 는 켠다(BleAnchorMatcher.matchByNameDefault).
+    /// 끄면 Android 와 같은 규칙이다(MAC 으로만 · 막기 없음).
+    let matchByName: Bool
     private let ticker: BleTicker
     private let nowMs: () -> Int64
     private let radioMap: ((String, String) async throws -> ResRadioMap?)?
@@ -108,8 +117,10 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
     ///   - radioMap: 한 층의 전파지도를 서버에서 받는다(건물 ID·층 ID). 받을 길이 없으면 nil 을 돌려준다.
     ///     이 값이나 `motion` 이 없으면 층까지만 찾는다.
     ///   - motion: 좌표 계산이 쓸 움직임 입력을 새로 만든다.
+    ///   - matchByName: 디바이스 이름 맞추기와 흉내 막기(①②③) — 기본은 iOS 값(켬).
     init(anchors: @escaping () -> [BleAnchorFloor],
          scanner: BleScanner,
+         matchByName: Bool = BleAnchorMatcher.matchByNameDefault,
          ticker: BleTicker? = nil,
          nowMs: @escaping () -> Int64 = { BleClock.nowMs() },
          radioMap: ((String, String) async throws -> ResRadioMap?)? = nil,
@@ -121,6 +132,7 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
          sleep: @escaping (Int64) async -> Void = { ms in try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }) {
         self.anchors = anchors
         self.scanner = scanner
+        self.matchByName = matchByName
         self.ticker = ticker ?? TaskBleTicker()
         self.nowMs = nowMs
         self.radioMap = radioMap
@@ -183,6 +195,13 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
     /// 마지막으로 남긴 「MAC 없는 등록 기기」 수 — 같은 수를 되풀이해 남기지 않는다.
     private var warnedWithoutMac = 0
 
+    /// ② 등록 기기(ID)마다 디바이스 이름으로 들린 기기 식별자와 그 마지막 시각 — 이번 세션.
+    private var nameSightings: [Int64: [UUID: Int64]] = [:]
+    /// ② 이름이 겹쳐 이번 세션 동안 버린 등록 기기(ID). 들려도 층·좌표에 쓰지 않는다.
+    private var conflicted = Set<Int64>()
+    /// ③ 계속 어긋나 이번 세션 동안 좌표 계산에서 뺀 등록 기기(ID).
+    private var outliers = Set<Int64>()
+
     // MARK: - PositioningProvider
 
     func start() {
@@ -194,9 +213,12 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
             return
         }
         floors = list
-        matcher = BleAnchorMatcher(floors: list)
-        detector = Self.makeDetector(list)
+        matcher = BleAnchorMatcher(floors: list, matchByName: matchByName)
+        detector = makeDetector(list)
         heard.removeAll()
+        nameSightings.removeAll()
+        conflicted.removeAll()
+        outliers.removeAll()
         warnedWithoutMac = 0
         warnWithoutMac(withoutMac)
 
@@ -232,10 +254,12 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
         guard isRunning, adv.rssi != Self.rssiUnknown, let hits = matcher?.match(adv), !hits.isEmpty else { return }
         let now = nowMs()
         for hit in hits {
+            let anchor = floors[hit.floor].anchors[hit.anchor]
+            if hit.byName, let peripheral = adv.peripheralId { noteNameSighting(anchor, peripheral, now) }
+            if conflicted.contains(anchor.id) { continue }   // ② 흉내 의심 — 층에도 좌표에도 쓰지 않는다
             detector?.onHit(floor: hit.floor, anchor: hit.anchor, rssi: adv.rssi, nowMs: now)
             heard.insert(Int64(hit.floor) << 32 | Int64(hit.anchor))
             if hit.floor == trackerFloor, let map = trackerMap, let t = tracker {
-                let anchor = floors[hit.floor].anchors[hit.anchor]
                 t.onPacket(anchorIndex: map.anchorIndex(anchor.id), atMs: adv.atMs, rssi: adv.rssi, nowMs: now)
             }
         }
@@ -265,6 +289,22 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
             delegate?.provider(self, didReport: .floorNotDetected,
                                context: "ble anchors=\(floors.reduce(0) { $0 + $1.anchors.count }) heard=\(heard.count) after=\(Self.floorDetectDelayMs / 1000)s")
         }
+    }
+
+    /// ② 디바이스 이름으로 맞춘 광고 — 그 등록 기기를 광고한 기기(폰이 본 식별자)를 적어 두고, 서로 다른 기기 둘이
+    /// [nameConflictWindowMs] 안에 함께 들리면 그 등록 기기를 세션 동안 버린다. 주소를 바꿔 가며 광고하는 기기는 식별자가
+    /// 바뀌어도 옛 것이 곧 조용해지므로 겹침으로 치지 않는다 — 둘이 **함께** 들릴 때만 흉내로 본다.
+    private func noteNameSighting(_ anchor: BleAnchor, _ peripheral: UUID, _ now: Int64) {
+        if conflicted.contains(anchor.id) { return }
+        var seen = (nameSightings[anchor.id] ?? [:]).filter { now - $0.value < Self.nameConflictWindowMs }
+        seen[peripheral] = now
+        nameSightings[anchor.id] = seen
+        guard seen.count >= 2 else { return }
+        conflicted.insert(anchor.id)
+        nameSightings[anchor.id] = nil
+        if let t = tracker, let map = trackerMap { t.exclude(anchorIndex: map.anchorIndex(anchor.id)) }
+        log(.warn, SdkLocalized.format("ble.nameConflict", anchor.name, seen.count))
+        delegate?.provider(self, didReport: .bleDeviceUnverified, context: "name=\(anchor.name) ids=\(seen.count)")
     }
 
     /// 잡았던 층을 잃었다고 알리고 다시 찾는다. 미탐지 알림도 여기서부터 다시 잰다. (층과 계산은 부르는 쪽이 이미 내려놓았다.)
@@ -315,7 +355,8 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
             }
             if Task.isCancelled { return }
             let source = makeMotion()
-            let built = await compute { BlePositionTracker(map: map, motion: source) }
+            let excludeOutliers = self.matchByName   // ③ — iOS 만 켠다
+            let built = await compute { BlePositionTracker(map: map, motion: source, excludeOutliers: excludeOutliers) }
             guard !Task.isCancelled, self.isRunning, self.detectedFloor == floor,
                   let t = built as? BlePositionTracker else { return }
             self.startTracker(floor, map: map, tracker: t)
@@ -371,6 +412,10 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
     /// 층 번호는 켜는 이때 찾는다 — 전파지도를 받는 사이 등록 목록이 바뀌어(reloadAnchors) 번호가 밀렸을 수 있다.
     private func startTracker(_ floor: BleAnchorFloor, map: BleRadioMap, tracker t: BlePositionTracker) {
         guard let floorIndex = floors.firstIndex(of: floor) else { t.stop(); return }
+        // 이번 세션에서 버린 기기(② 이름 겹침 · ③ 계속 어긋남)는 새 계산에도 넣지 않는다.
+        for anchor in floor.anchors where conflicted.contains(anchor.id) || outliers.contains(anchor.id) {
+            t.exclude(anchorIndex: map.anchorIndex(anchor.id))
+        }
         t.start()
         tracker = t
         trackerMap = map
@@ -385,7 +430,9 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
     func tick(_ floor: BleAnchorFloor) {
         guard let t = tracker else { return }
         let now = nowMs()
-        if let fix = t.tick(nowMs: now) {
+        let fix = t.tick(nowMs: now)
+        for index in t.drainOutliers() { reportOutlier(floor, anchorIndex: index) }
+        if let fix {
             // 숫자가 아닌 좌표는 앱·서버로 내보내지 않는다. 한 번 깨진 계산은 저절로 돌아오지 않는다.
             guard fix.x.isFinite, fix.y.isFinite else {
                 giveUpPositioning(floor, reason: "calc non-finite")
@@ -404,6 +451,15 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
             || watchdog.shouldRefresh(nowMs: now, scanStartedMs: scanStartedMs) {
             restartScan()
         }
+    }
+
+    /// ③ 계산기가 계속 어긋나는 기기를 뺐다 — 이번 세션 동안 빼 두고 한 번 남긴다.
+    private func reportOutlier(_ floor: BleAnchorFloor, anchorIndex: Int) {
+        guard let map = trackerMap, let anchor = floor.anchors.first(where: { map.anchorIndex($0.id) == anchorIndex }),
+              !outliers.contains(anchor.id) else { return }
+        outliers.insert(anchor.id)
+        log(.warn, SdkLocalized.format("ble.outlierExcluded", anchor.name))
+        delegate?.provider(self, didReport: .bleDeviceUnverified, context: "name=\(anchor.name) reason=outlier")
     }
 
     private func endPositioning() {
@@ -479,7 +535,7 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
                 oldAnchors.firstIndex { $0.id == a.id && $0.mac == a.mac && $0.name == a.name } ?? BleFloorDetector.NONE
             })
         }
-        let fresh = Self.makeDetector(list)
+        let fresh = makeDetector(list)
         if let d = detector { fresh.carryOver(from: d, floorOf: floorOf, anchorOf: anchorOf) }
         var nextHeard = Set<Int64>()
         for (nf, row) in anchorOf.enumerated() where floorOf[nf] >= 0 {
@@ -494,7 +550,7 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
             if let of = oldIndexByKey[key], old[of].anchors == f.anchors, let cached = maps[key] { kept[key] = cached }
         }
         floors = list
-        matcher = BleAnchorMatcher(floors: list)
+        matcher = BleAnchorMatcher(floors: list, matchByName: matchByName)
         detector = fresh
         heard = nextHeard
         maps = kept
@@ -536,9 +592,13 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
     }
 
     /// 층마다 마스터 기기(콘솔에서 지정, 층마다 한 대) — 들리면 그 층으로 바로 정한다.
-    private static func makeDetector(_ list: [BleAnchorFloor]) -> BleFloorDetector {
+    /// ① (iOS) 층마다 함께 들렸어야 하는 기기 수 = min(2, 그 층에서 맞출 수 있는(MAC 있는) 기기 수).
+    private func makeDetector(_ list: [BleAnchorFloor]) -> BleFloorDetector {
         BleFloorDetector(anchorCounts: list.map { $0.anchors.count },
-                         masters: list.map { f in f.anchors.firstIndex(where: { $0.isMaster }) ?? BleFloorDetector.NONE })
+                         masters: list.map { f in f.anchors.firstIndex(where: { $0.isMaster }) ?? BleFloorDetector.NONE },
+                         minHeard: matchByName
+                            ? list.map { f in min(2, f.anchors.filter { BleAnchorMatcher.parseMac($0.mac) != nil }.count) }
+                            : nil)
     }
 
     private static func key(_ floor: BleAnchorFloor) -> String { floor.buildingId + "/" + floor.floorId }
@@ -617,6 +677,8 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
     static let rssiUnknown = 127
     /// 전파지도를 못 받았을 때(통신·서버 문제) 다시 받아 보기까지.
     static let mapRetryMs: Int64 = 10_000
+    /// ② 같은 디바이스 이름을 서로 다른 기기 둘이 이 안(ms)에 함께 광고하면 겹침으로 본다.
+    static let nameConflictWindowMs: Int64 = 10_000
 }
 
 /// 스캐너가 없는 환경(맥 빌드)의 자리 — 늘 미지원이다.

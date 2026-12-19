@@ -2,7 +2,8 @@
 //  BleFloorProviderReloadTests.swift
 //  콘솔에서 BLE 등록 기기·마스터·전파지도를 바꾸면 앱을 다시 켜지 않아도 반영된다 — reloadAnchors(radioMaps:).
 //  스캔은 끊지 않고(스캐너 시작 횟수 그대로), 층 판정은 이어 가며, 좌표 계산은 필요할 때만 다시 차린다.
-//  Android `BleFloorProviderReloadTest` 와 같은 경우를 같은 숫자로 본다. 값은 전부 지어낸 것이다.
+//  Android `BleFloorProviderReloadTest` 와 같은 경우를 같은 숫자로 본다(Android 와 같은 규칙 — matchByName: false).
+//  값은 전부 지어낸 것이다.
 //
 
 import XCTest
@@ -37,7 +38,8 @@ final class BleFloorProviderReloadTests: XCTestCase {
 
     private func provider() -> BleFloorProvider {
         let t = ticker!
-        let p = BleFloorProvider(anchors: { [unowned self] in self.list }, scanner: scanner, ticker: t, nowMs: { t.now })
+        let p = BleFloorProvider(anchors: { [unowned self] in self.list }, scanner: scanner, matchByName: false, ticker: t,
+                                 nowMs: { t.now })
         p.delegate = recorder
         p.logSink = { [weak self] _, line in self?.logs.append(line) }
         return p
@@ -258,7 +260,7 @@ final class BleFloorProviderReloadPositionTests: XCTestCase {
         let t = ticker!
         let p = BleFloorProvider(
             anchors: { [unowned self] in self.list },
-            scanner: scanner, ticker: t, nowMs: { t.now },
+            scanner: scanner, matchByName: false, ticker: t, nowMs: { t.now },
             radioMap: { [weak self] b, f in
                 self?.fetches.append("\(b)/\(f)")
                 return try self?.mapAnswer()

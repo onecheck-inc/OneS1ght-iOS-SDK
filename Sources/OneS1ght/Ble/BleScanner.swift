@@ -120,7 +120,8 @@ extension CoreBluetoothBleScanner: CBCentralManagerDelegate {
         if let sd = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] {
             blocks.append(contentsOf: sd.values)
         }
-        let adv = BleAdvert(address: nil, name: name, dataBlocks: blocks, rssi: RSSI.intValue, atMs: BleClock.nowMs())
+        let adv = BleAdvert(address: nil, name: name, dataBlocks: blocks, rssi: RSSI.intValue, atMs: BleClock.nowMs(),
+                            peripheralId: peripheral.identifier)
         MainActor.assumeIsolated {
             guard wanted else { return }
             onAdvert?(adv)

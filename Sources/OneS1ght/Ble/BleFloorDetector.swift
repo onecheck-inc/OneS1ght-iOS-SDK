@@ -11,6 +11,8 @@
 //  · 1등 층의 점수가 최소 점수(마스터 [minMasterScore] · 합 [minScore]) 이상이고 2등의 [winRatio] 배 이상인 판정이
 //    [winStreak] 번 이어지면 그 층이다. 다른 층으로 바뀔 때도 같은 조건이라, 층 경계에서 한두 번 튀는 것으로는 바뀌지 않는다.
 //  · 잡은 층의 기기가 [lostAfterMs] 동안 하나도 안 들리면 층을 잃은 것으로 본다.
+//  · (iOS 만 — 디바이스 이름으로 맞출 때) 층은 그 층 기기 여럿이 함께 들려야 정한다([minHeard]). 이름 하나를 흉내 낸 기기
+//    혼자서는 층을 못 정하게 한다. Android 는 끈다(nil) — 그때 판정은 예전과 한 자리도 다르지 않다.
 //
 //  규칙과 숫자는 Android·iOS 공통이다. 시계는 밖에서 받는다(상태만 든다 — 맥 테스트로 그대로 돈다).
 //
@@ -20,6 +22,8 @@ import Foundation
 /// - Parameters:
 ///   - anchorCounts: 층마다 등록된 기기 수. 층 번호·기기 번호는 [BleAnchorMatcher.Hit] 와 같다.
 ///   - masters: 층마다 마스터 기기의 번호(그 층 안의 순서). 마스터가 없는 층은 -1([NONE]). nil 이면 모든 층이 마스터 없음.
+///   - minHeard: 층마다 최근 3초에 들렸어야 하는 기기 수(마스터가 있으면 마스터 포함) — 못 미친 층은 이번 판정에서 이길 수 없다
+///     (점수를 0 으로 친다 — 1등도 2등도 못 한다). nil 이면 끈다.
 final class BleFloorDetector {
 
     static let NONE = -1
@@ -51,6 +55,9 @@ final class BleFloorDetector {
 
     private let masters: [Int]
     private let floorCount: Int
+    private let minHeard: [Int]?
+    /// 이번 판정에서 이길 수 있는 층인가([minHeard]). 끄면 늘 true.
+    private var eligible: [Bool]
 
     // 기기마다 0.5초 칸 6개(= 3초)에 그 칸에서 가장 센 세기를 둔다.
     private var bucketMax: [[[Int]]]
@@ -69,9 +76,11 @@ final class BleFloorDetector {
     /// 마지막 [evaluate] 가 마스터끼리 겨뤘는가(아니면 기기 합).
     private(set) var byMaster = false
 
-    init(anchorCounts: [Int], masters: [Int]? = nil) {
+    init(anchorCounts: [Int], masters: [Int]? = nil, minHeard: [Int]? = nil) {
         floorCount = anchorCounts.count
         self.masters = masters ?? [Int](repeating: BleFloorDetector.NONE, count: anchorCounts.count)
+        self.minHeard = minHeard
+        eligible = [Bool](repeating: true, count: anchorCounts.count)
         bucketMax = anchorCounts.map { count in
             [[Int]](repeating: [Int](repeating: 0, count: BleFloorDetector.buckets), count: count)
         }
@@ -109,7 +118,8 @@ final class BleFloorDetector {
             sumScores[f] = sum
             let m = f < masters.count ? masters[f] : BleFloorDetector.NONE
             masterScores[f] = (m >= 0 && m < bucketMax[f].count) ? strength(f, m, nowId) : 0.0
-            if masterScores[f] > strongestMaster { strongestMaster = masterScores[f] }
+            if let minHeard { eligible[f] = corroborated(f, master: m, need: f < minHeard.count ? minHeard[f] : 0, nowId) }
+            if eligible[f] && masterScores[f] > strongestMaster { strongestMaster = masterScores[f] }
         }
         // 마스터가 충분히 세게 들리면 마스터끼리 겨룬다. 아니면(마스터가 없거나 멀다) 예전처럼 층마다 합으로 겨룬다 —
         // 바닥 너머로 약하게 새는 다른 층 마스터 하나 때문에 층을 못 정하는 일이 없게.
@@ -120,7 +130,7 @@ final class BleFloorDetector {
         var bestScore = 0.0
         var secondScore = 0.0
         for f in 0..<floorCount {
-            let v = source[f]
+            let v = eligible[f] ? source[f] : 0.0
             scores[f] = v
             if best == BleFloorDetector.NONE || v > bestScore {
                 if best != BleFloorDetector.NONE { secondScore = bestScore }
@@ -175,6 +185,27 @@ final class BleFloorDetector {
         current = newFloorOf[old.current] ?? BleFloorDetector.NONE
         candidate = newFloorOf[old.candidate] ?? BleFloorDetector.NONE
         streak = candidate == BleFloorDetector.NONE ? 0 : old.streak
+    }
+
+    /// 이 층에서 최근 3초에 들린 기기가 `need` 대 이상이고, 마스터가 있으면 그중에 마스터가 있는가.
+    private func corroborated(_ f: Int, master: Int, need: Int, _ nowId: Int64) -> Bool {
+        if master >= 0 && master < bucketMax[f].count && !heardRecently(f, master, nowId) { return false }
+        if need <= 0 { return true }
+        var heard = 0
+        for a in bucketMax[f].indices where heardRecently(f, a, nowId) {
+            heard += 1
+            if heard >= need { return true }
+        }
+        return false
+    }
+
+    /// 이 기기가 최근 3초 칸 어디에든 들렸는가.
+    private func heardRecently(_ f: Int, _ a: Int, _ nowId: Int64) -> Bool {
+        for slot in 0..<BleFloorDetector.buckets {
+            let id = bucketId[f][a][slot]
+            if id > nowId &- Int64(BleFloorDetector.buckets) && id <= nowId { return true }
+        }
+        return false
     }
 
     /// 이 기기의 최근 3초 가장 센 세기를 0~1 로. 안 들렸으면 0.

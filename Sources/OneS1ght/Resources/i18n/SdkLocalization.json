@@ -388,5 +388,15 @@
     "ko": "BLE 등록 기기 %d대는 MAC 이 없거나 읽을 수 없어 쓰지 않습니다 — 콘솔에서 MAC 을 넣어 주세요",
     "en": "%d BLE registered devices have no readable MAC and are ignored — add the MAC in the console",
     "ja": "BLE 登録機器 %d台は MAC がないか読めないため使用しません — コンソールで MAC を入力してください"
+  },
+  "ble.nameConflict": {
+    "ko": "BLE 기기 확인 실패: 디바이스 이름 %@ 을(를) 서로 다른 기기 %d대가 함께 광고합니다 — 흉내 의심, 이번 세션 동안 이 기기를 쓰지 않습니다",
+    "en": "BLE device verification failed: device name %@ is advertised by %d different devices at once — spoofing suspected, ignoring this device for the session",
+    "ja": "BLE 機器の確認に失敗: デバイス名 %@ を異なる機器 %d台が同時に広告しています — なりすましの疑い、このセッション中はこの機器を使用しません"
+  },
+  "ble.outlierExcluded": {
+    "ko": "BLE 기기 확인 실패: %@ 의 세기가 전파지도와 계속 크게 어긋납니다 — 이번 세션 동안 좌표 계산에서 뺍니다",
+    "en": "BLE device verification failed: the signal of %@ keeps disagreeing with the radio map — excluded from positioning for the session",
+    "ja": "BLE 機器の確認に失敗: %@ の電波強度が電波マップと大きくずれ続けています — このセッション中は座標計算から除外します"
   }
 }

@@ -154,6 +154,10 @@ final class GridHmmSettings {
     var tech5OutlierCap: Bool = true
     var tech6AntiJump: Bool = true
 
+    /// (iOS 만 — 디바이스 이름으로 맞출 때) 전파지도와 계속 크게 어긋나는 기기를 그 세션의 계산에서 뺀다(BlePositionTracker ③).
+    /// 기본은 끈다 — 끄면 계산은 Android 와 한 자리도 다르지 않다(엔진 일치 시험이 그대로 맞는다). BleFloorProvider 가 iOS 에서 켠다.
+    var excludePersistentOutliers: Bool = false
+
     func effectiveResidualCapDb() -> Double {
         residualCapDb.kCoerceIn(GridHmmConstants.minResidualCapDb, GridHmmConstants.maxResidualCapDb)
     }
@@ -197,6 +201,17 @@ enum GridHmmConstants {
     static let defaultResidualCapDb = 15.0
     static let minResidualCapDb = 6.0
     static let maxResidualCapDb = 20.0
+
+    // ── 계속 어긋나는 기기 빼기(excludePersistentOutliers) ──
+
+    /// 지금 자리의 지도 값과 이만큼(dB) 넘게 어긋나면 「어긋남」. 폰마다 다른 수신 감도는 기기들 차이의 가운데 값을 빼고 본다.
+    static let outlierOffDb = 20.0
+    /// 다른 기기가 이 안(dB)이면 「맞음」 — 지금 자리를 믿을 만한가의 근거.
+    static let outlierAgreeDb = 8.0
+    /// 「맞음」 기기가 이만큼은 있어야 어긋남을 센다(지금 자리가 틀렸을 수도 있으니).
+    static let outlierMinAgreeing = 2
+    /// 어긋남이 이만큼 이어져야(tick, 0.1초씩 → 3초) 뺀다.
+    static let outlierTicks = 30
 
     /// 방향 찾기(HeadingAutoLock)가 쓰는 차이 상한(dB). 좌표 계산은 [defaultResidualCapDb] 를 쓴다 — 실측으로 맞출 때부터 둘이 달랐다.
     static let legacyRobustCapDb = 8.0

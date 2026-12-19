@@ -40,6 +40,7 @@ final class SdkLogLevelPolicyTests: XCTestCase {
             .floorNotDetected, .zoneMappingFailed, .areaJudgeFailed,
             .locatorNotReceived, .pendingDropped,
             .radioMapUnavailable,   // 전파지도 없는 층 — 층은 알린다(BLE)
+            .bleDeviceUnverified,   // 의심 기기만 버린다 — 측위는 이어 간다(BLE)
         ] {
             XCTAssertNotEqual(code.level, .error, "\(code.rawValue) 는 고장이 아니다")
         }
@@ -65,7 +66,7 @@ final class SdkLogLevelPolicyTests: XCTestCase {
             .positioningDisabled, .permissionDenied, .bluetoothOff, .floorNotSet, .locatorsMissing,
             .sessionIdMissing, .zonesEmpty, .noPositionFix, .floorNotDetected,
             .zoneMappingFailed, .areaJudgeFailed, .locatorNotReceived, .pendingDropped,
-            .radioMapUnavailable,
+            .radioMapUnavailable, .bleDeviceUnverified,
             .notInitialized, .invalidKey, .notIdentified, .keyUnavailable,
             .locatorsFetchFailed, .floorIdMismatch, .uwbSessionFailed,
             .network, .server, .unprocessable, .forbidden, .decoding,

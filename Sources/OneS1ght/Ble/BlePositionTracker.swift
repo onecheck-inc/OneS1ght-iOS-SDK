@@ -7,6 +7,12 @@
 //  · 한 바퀴의 순서: 걸음 모으기 → 기기별 세기 정리 → (방향을 아직 모르면) 걸으면서 방향 찾기 →
 //    칸별 확률 갱신([GridHmmEngine]) → 멈춤·흔들림 다듬기([PositionStabilizer]).
 //  · 시각은 전부 단조 시계(ms, `BleClock`)다. 스캔이 준 수신 시각도 같은 시계다.
+//  · 뺀 기기([exclude] — 이름 겹침 · 계속 어긋남)는 그 세션 동안 계산에 넣지 않는다(들림·안 들림 둘 다).
+//  · (iOS 만) 계속 어긋나는 기기 찾기 — `GridHmmSettings.excludePersistentOutliers`. 바로 앞 tick 이 고른 칸의 지도 값과
+//    기기마다 들린 세기를 견줘, 한 기기만 [outlierOffDb] 넘게 어긋나고 다른 기기 둘 이상은 [outlierAgreeDb] 안으로 맞는 일이
+//    [outlierTicks](3초) 이어지면 그 기기를 뺀다. 계산 안(칸 점수) 대신 여기서 보는 까닭: 칸 점수는 이미 기기 하나의 차이에
+//    상한을 둬 한 번 튀는 것은 견딘다. 여기는 「누가 계속 틀리는가」를 세는 자리라 엔진을 건드리지 않고, 끄면 계산이
+//    Android 와 한 자리도 다르지 않다.
 //  · 한 스레드에서만 부른다. 만들기(칸 그래프·다듬기 표)는 칸 수에 따라 오래 걸리니 메인 스레드 밖에서 하고,
 //    만든 뒤에는 한 스레드(메인)에서만 쓴다.
 //
@@ -51,14 +57,26 @@ final class BlePositionTracker {
 
     private var stationarySinceMs: Int64 = 0
 
+    /// 계산에서 뺀 기기(계산 안의 번호).
+    private var excluded = Set<Int>()
+    /// 기기마다 어긋남이 이어진 tick 수.
+    private var outlierStreak: [Int]
+    /// 아직 꺼내 가지 않은, 이 계산기가 스스로 뺀 기기([drainOutliers]).
+    private var newOutliers: [Int] = []
+    /// 바로 앞 tick 이 고른 칸(순번). 아직 없으면 -1.
+    private var lastPeak = -1
+
     /// 계산에 쓰는 기기의 광고가 마지막으로 들어온 시각. 아직 없으면 0.
     private(set) var lastPacketMs: Int64 = 0
 
-    init(map: BleRadioMap, motion: MotionSource) {
+    /// - Parameter excludeOutliers: 계속 어긋나는 기기를 스스로 뺄지(`GridHmmSettings.excludePersistentOutliers`). 기본은 끈다.
+    init(map: BleRadioMap, motion: MotionSource, excludeOutliers: Bool = false) {
         self.map = map
         self.motion = motion
         let index = map.index
         self.index = index
+        settings.excludePersistentOutliers = excludeOutliers
+        outlierStreak = [Int](repeating: 0, count: index.anchorCount)
         engine = GridHmmEngine(index: index, settings: settings)
         stabilizer = PositionStabilizer(index: index)
         autoLock = HeadingAutoLock(engine: engine)
@@ -77,11 +95,25 @@ final class BlePositionTracker {
         aligner.reset()
         stationarySinceMs = 0
         lastPacketMs = 0
+        lastPeak = -1
+        for i in outlierStreak.indices { outlierStreak[i] = 0 }
         motion.start(compassOffsetDeg: map.compassDeg, sparseFastEntry: false)
     }
 
     func stop() {
         motion.stop()
+    }
+
+    /// 이 기기를 계산에서 뺀다(계산 안의 번호 — [BleRadioMap.anchorIndex]). 없는 번호면 아무 일도 하지 않는다.
+    func exclude(anchorIndex: Int) {
+        guard anchorIndex >= 0 && anchorIndex < windows.count else { return }
+        excluded.insert(anchorIndex)
+    }
+
+    /// 계속 어긋나서 이 계산기가 스스로 뺀 기기 — 꺼내 가면 비운다.
+    func drainOutliers() -> [Int] {
+        defer { newOutliers.removeAll() }
+        return newOutliers
     }
 
     /// - Parameters:
@@ -90,7 +122,7 @@ final class BlePositionTracker {
     ///   - nowMs: 지금.
     func onPacket(anchorIndex: Int, atMs: Int64, rssi: Int, nowMs: Int64) {
         if rssi < BlePositionTracker.rssiMin || rssi > BlePositionTracker.rssiMax
-            || anchorIndex < 0 || anchorIndex >= windows.count { return }
+            || anchorIndex < 0 || anchorIndex >= windows.count || excluded.contains(anchorIndex) { return }
         lastPacketMs = nowMs
         guardFilter.onPacket(anchorIndex, atMs, rssi)
     }
@@ -129,7 +161,7 @@ final class BlePositionTracker {
         var bleValues: [Int: Double] = [:]
         var spread: [Int: Double] = [:]
         var missing: [Int] = []
-        for a in index.anchors {
+        for a in index.anchors where !excluded.contains(a.index) {
             let w = windows[a.index]
             if let v = w.estimate(nowMs, stationary: stationary, stationarySinceMs: stationarySinceMs) {
                 if bleValues.updateValue(v, forKey: a.index) == nil { bleKeys.append(a.index) }
@@ -138,6 +170,7 @@ final class BlePositionTracker {
             // 한 번은 들렸는데 한동안 안 들린다 — 그 기기가 세게 들리던 칸에 있을 가능성을 낮춘다.
             if w.lastSeenMs > 0 && nowMs - w.lastSeenMs >= BlePositionTracker.strongMissingMs { missing.append(a.index) }
         }
+        if settings.excludePersistentOutliers { countOutliers(bleValues) }
         let ble = JavaHashMapOrder.iterationOrder(intKeysInsertedInOrder: bleKeys).map { (anchor: $0, dbm: bleValues[$0]!) }
         let obs = Observation(ble: ble, missingStrongBle: missing, bleSpread: spread)
 
@@ -186,6 +219,42 @@ final class BlePositionTracker {
             if aligner.confirmHits >= BlePositionTracker.headingConfirmHits { motion.confirmHeadingByTrajectory() }
         }
 
+        lastPeak = est.initialized ? est.peakIndex : -1
         return est.initialized ? Fix(x: est.x + map.offsetX, y: est.y + map.offsetY) : nil
+    }
+
+    /// 바로 앞 tick 이 고른 칸의 지도 값과 지금 세기를 기기마다 견줘, 계속 혼자 크게 어긋나는 기기를 뺀다(파일 머리말).
+    private func countOutliers(_ values: [Int: Double]) {
+        let a = index.anchorCount
+        guard lastPeak >= 0, lastPeak < index.cellCount, values.count >= GridHmmConstants.outlierMinAgreeing + 1 else {
+            for i in outlierStreak.indices { outlierStreak[i] = 0 }
+            return
+        }
+        let ref = settings.pathLossSmoothing ? index.omniPathLossFilled : index.omniFilled
+        var residual: [Int: Double] = [:]
+        for (ai, dbm) in values { residual[ai] = dbm - Double(ref[lastPeak * a + ai]) }
+        // 폰마다 다른 수신 감도는 모든 기기에 같이 실린다 — 가운데 값을 빼고 본다(칸 점수가 기기 간 차이로 비교하는 것과 같다).
+        let sorted = residual.values.sorted()
+        let mid = sorted.count / 2
+        let center = sorted.count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2.0
+        for ai in 0..<a where !excluded.contains(ai) {
+            guard let r = residual[ai], abs(r - center) > GridHmmConstants.outlierOffDb else {
+                outlierStreak[ai] = 0
+                continue
+            }
+            let agreeing = residual.reduce(0) { n, e in
+                n + (e.key != ai && abs(e.value - center) <= GridHmmConstants.outlierAgreeDb ? 1 : 0)
+            }
+            guard agreeing >= GridHmmConstants.outlierMinAgreeing else {
+                outlierStreak[ai] = 0
+                continue
+            }
+            outlierStreak[ai] += 1
+            if outlierStreak[ai] >= GridHmmConstants.outlierTicks {
+                excluded.insert(ai)
+                newOutliers.append(ai)
+                outlierStreak[ai] = 0
+            }
+        }
     }
 }
