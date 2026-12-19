@@ -26,6 +26,12 @@ final class ManualBleTicker: BleTicker {
 
     private(set) var now: Int64 = 0
     private var entries: [Entry] = []
+    private var sleepers: [(due: Int64, cont: CheckedContinuation<Void, Never>)] = []
+
+    /// 손으로 돌리는 시계로 `ms` 만큼 잔다 — `advance` 가 그 시각을 지나면 깬다.
+    func sleep(_ ms: Int64) async {
+        await withCheckedContinuation { c in sleepers.append((now + ms, c)) }
+    }
 
     func every(_ ms: Int64, _ action: @escaping @MainActor () -> Void) -> BleTickHandle {
         let e = Entry(interval: ms, due: now + ms, action: action)
@@ -43,6 +49,9 @@ final class ManualBleTicker: BleTicker {
             next.action()
         }
         now = target
+        let due = sleepers.filter { $0.due <= target }
+        sleepers.removeAll { $0.due <= target }
+        due.forEach { $0.cont.resume() }
     }
 }
 
@@ -305,5 +314,302 @@ final class BleFloorProviderFloorTests: XCTestCase {
         }
         XCTAssertEqual(recorder.floors, ["3"])
         XCTAssertTrue(logs.contains { $0.contains("(master)") })
+    }
+}
+
+// MARK: - 좌표 (전파지도가 있는 층)
+
+@MainActor
+final class BleFloorProviderPositionTests: XCTestCase {
+
+    private static let wallClockBase: TimeInterval = 1_700_000_000
+
+    private var ticker: ManualBleTicker!
+    private var scanner: FakeBleScanner!
+    private var recorder: BleRecorder!
+    private var logs: [String] = []
+    private var fetches: [String] = []
+    private var motions: [FakeMotion] = []
+    private var mapAnswer: () throws -> ResRadioMap? = { RadioMapFixture.response() }
+
+    override func setUp() async throws {
+        ticker = ManualBleTicker()
+        let t = ticker!
+        scanner = FakeBleScanner(clock: { t.now })
+        recorder = BleRecorder()
+        logs = []; fetches = []; motions = []
+        mapAnswer = { RadioMapFixture.response() }
+    }
+
+    /// 3층에는 전파지도가 있고(RadioMapFixture) 4층에는 기기만 있다.
+    private func provider() -> BleFloorProvider {
+        let t = ticker!
+        let p = BleFloorProvider(
+            anchors: { [RadioMapFixture.floor(),
+                        BleAnchorFloor(buildingId: "b-1", floorId: "4", anchors: [BleAnchor(id: 3, name: "C", mac: "02:00:00:00:04:01")])] },
+            scanner: scanner, ticker: t, nowMs: { t.now },
+            radioMap: { [weak self] b, f in
+                self?.fetches.append("\(b)/\(f)")
+                return try self?.mapAnswer()
+            },
+            motion: { [weak self] in let m = FakeMotion(); self?.motions.append(m); return m },
+            wallClock: { Date(timeIntervalSince1970: Self.wallClockBase + Double(t.now) / 1000) },
+            compute: { work in work() },
+            sleep: { ms in await t.sleep(ms) })
+        p.delegate = recorder
+        p.logSink = { [weak self] _, line in self?.logs.append(line) }
+        return p
+    }
+
+    /// 메인에 걸린 일(전파지도 받기·계산기 차리기)이 돌 틈을 준다.
+    private func settle() async { for _ in 0..<8 { await Task.yield() } }
+
+    /// 0.1초씩 흘리며 0.2초마다 칸 좌표 (x, y) 자리의 세기를 네 기기에서 들려 준다.
+    private func standAt(_ x: Double, _ y: Double, _ ms: Int64) async {
+        var left = ms, n = 0
+        while left > 0 {
+            if n % 2 == 0 {
+                for d in RadioMapFixture.devices { scanner.hear(d.mac, rssi: RadioMapFixture.rssiAt(d, x, y)) }
+            }
+            ticker.advance(100)
+            await settle()
+            left -= 100; n += 1
+        }
+    }
+
+    private func silence(_ ms: Int64) async {
+        var left = ms
+        while left > 0 { ticker.advance(500); await settle(); left -= 500 }
+    }
+
+    private func hearFor(_ ms: Int64, _ address: String) async {
+        var left = ms
+        while left > 0 { scanner.hear(address); ticker.advance(500); await settle(); left -= 500 }
+    }
+
+    private var radioMapReports: [String] { recorder.reports.filter { $0.0 == .radioMapUnavailable }.map(\.1) }
+
+    func testFloorWithARadioMap_emitsFloorPlanCoordinates() async {
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 25_000)
+
+        XCTAssertEqual(recorder.floors, ["3"])
+        XCTAssertEqual(fetches, ["b-1/3"], "전파지도는 층을 잡은 뒤 한 번만 받는다")
+        XCTAssertTrue(p.isPositioning)
+        XCTAssertEqual(motions.count, 1)
+        XCTAssertEqual(motions.first?.starts, 1)
+        XCTAssertEqual(motions.first?.compassOffsetDeg ?? .nan, 90.0, accuracy: 1e-9, "도면 위쪽의 나침반 값을 넘긴다")
+
+        let last = try! XCTUnwrap(recorder.fixes.last)
+        let error = hypot(last.x - (6.5 + RadioMapFixture.offsetX), last.y - (1.5 + RadioMapFixture.offsetY))
+        XCTAssertLessThan(error, 1.0, "들려 준 자리에서 \(error) m 떨어진 좌표가 나왔다")
+        XCTAssertEqual(last.z, 0)
+        XCTAssertEqual(recorder.fixFloors, ["3"], "좌표에는 잡은 층이 붙는다")
+        XCTAssertTrue(recorder.fixTimes.allSatisfy { $0.timeIntervalSince1970 > Self.wallClockBase }, "좌표 시각은 벽시계다")
+        XCTAssertEqual(scanner.starts, 1, "들리는 동안에는 스캔을 다시 걸지 않는다")
+        XCTAssertTrue(recorder.reports.isEmpty)
+    }
+
+    func testFloorWithoutARadioMap_reportsTheFloorOnly() async {
+        mapAnswer = { ResRadioMap(buildingId: "b-1", floorId: "3", hasMap: false) }
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 30_000)
+
+        XCTAssertEqual(recorder.floors, ["3"])
+        XCTAssertTrue(recorder.fixes.isEmpty)
+        XCTAssertFalse(p.isPositioning)
+        XCTAssertTrue(motions.isEmpty)
+        XCTAssertEqual(fetches.count, 1, "없다고 답한 층은 다시 묻지 않는다")
+        XCTAssertEqual(logs.filter { $0.contains("no map") }.count, 1, "사유를 한 줄 남긴다")
+        XCTAssertEqual(radioMapReports, ["floor=3 reason=no map"], "코드로도 한 번 남긴다")
+        XCTAssertTrue(p.isRunning && recorder.stops.isEmpty, "세션은 닫지 않는다 — 층은 계속 알린다")
+    }
+
+    func testFloorWithoutARadioMap_isReportedOnce_evenWhenTheFloorIsFoundAgain() async {
+        mapAnswer = { ResRadioMap(buildingId: "b-1", floorId: "3", hasMap: false) }
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 5_000)
+        await silence(21_000)              // 층을 잃는다
+        await standAt(6.5, 1.5, 5_000)     // 다시 잡는다
+
+        XCTAssertEqual(recorder.floors, ["3", nil, "3"])
+        XCTAssertEqual(recorder.reports.map(\.0), [.radioMapUnavailable], "같은 층을 다시 잡아도 또 남기지 않는다")
+        XCTAssertEqual(fetches.count, 1)
+        XCTAssertTrue(p.isRunning)
+    }
+
+    func testUnusableRadioMap_isReportedWithItsReason() async {
+        mapAnswer = { RadioMapFixture.response(sparse: true) }
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 5_000)
+
+        XCTAssertEqual(radioMapReports, ["floor=3 reason=sparse map"])
+        XCTAssertTrue(recorder.fixes.isEmpty)
+        XCTAssertEqual(recorder.floors, ["3"])
+    }
+
+    func testNonFiniteCoordinates_areNeverEmitted() async {
+        let r = RadioMapFixture.response()
+        mapAnswer = {   // 계산 결과가 숫자가 아니게 만든다
+            ResRadioMap(buildingId: r.buildingId, floorId: r.floorId, hasMap: true, version: r.version, sparse: false,
+                        gridSizeM: r.gridSizeM, mapNorthCompassDeg: r.mapNorthCompassDeg, offsetX: .nan, offsetY: r.offsetY,
+                        cells: r.cells, devices: r.devices)
+        }
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+
+        XCTAssertTrue(recorder.fixes.isEmpty, "숫자가 아닌 좌표는 한 건도 나가지 않는다")
+        XCTAssertFalse(p.isPositioning)
+        XCTAssertTrue(p.isRunning, "층은 계속 알린다")
+        XCTAssertEqual(recorder.floors, ["3"])
+        XCTAssertEqual(radioMapReports, ["floor=3 reason=calc non-finite"])
+    }
+
+    func testNonFiniteStepFromTheSensor_doesNotStopOrCorruptTheCoordinates() async {
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+        let before = recorder.fixes.count
+
+        motions.first?.step(atMs: ticker.now, lengthM: .nan, headingDeg: 270)   // 센서가 숫자가 아닌 걸음을 줬다
+        await standAt(6.5, 1.5, 3_000)
+
+        XCTAssertTrue(p.isPositioning && recorder.fixes.count > before, "계산은 계속 돈다")
+        XCTAssertTrue(recorder.fixes.allSatisfy { $0.x.isFinite && $0.y.isFinite })
+        XCTAssertTrue(recorder.reports.isEmpty)
+    }
+
+    func testNoSession_reportsTheFloorOnly() async {
+        mapAnswer = { nil }
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 5_000)
+
+        XCTAssertEqual(recorder.floors, ["3"])
+        XCTAssertTrue(recorder.fixes.isEmpty)
+        XCTAssertFalse(p.isPositioning)
+    }
+
+    func testLosingTheFloor_stopsPositioning_andFindingItAgainReusesTheMap() async {
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+        XCTAssertFalse(recorder.fixes.isEmpty)
+
+        await silence(21_000)
+        XCTAssertEqual(recorder.floors, ["3", nil])
+        XCTAssertFalse(p.isPositioning)
+        XCTAssertEqual(motions.first?.stops, 1)
+        XCTAssertEqual(scanner.starts, 2, "한동안 안 들리면 스캔을 한 번 다시 건다")
+        let before = recorder.fixes.count
+        await silence(3_000)
+        XCTAssertEqual(recorder.fixes.count, before, "층을 잃은 뒤에는 좌표를 내지 않는다")
+
+        await standAt(6.5, 1.5, 10_000)
+        XCTAssertEqual(recorder.floors, ["3", nil, "3"])
+        XCTAssertGreaterThan(recorder.fixes.count, before)
+        XCTAssertEqual(fetches.count, 1, "받아 둔 전파지도를 다시 쓴다")
+        XCTAssertEqual(motions.count, 2, "계산은 새로 시작한다")
+    }
+
+    func testFloorWithoutMapAfterOneWithMap_stopsPositioning() async {
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 5_000)
+        XCTAssertTrue(p.isPositioning)
+
+        mapAnswer = { ResRadioMap(hasMap: false) }
+        await hearFor(5_000, "02:00:00:00:04:01")
+
+        XCTAssertEqual(recorder.floors, ["3", "4"])
+        XCTAssertFalse(p.isPositioning, "전파지도가 없는 층으로 옮기면 좌표를 멈춘다")
+        XCTAssertEqual(fetches, ["b-1/3", "b-1/4"])
+        XCTAssertEqual(recorder.fixFloors, ["3"])
+    }
+
+    func testMapFetchFailure_isRetriedWhileTheFloorIsHeld() async {
+        var calls = 0
+        mapAnswer = {
+            calls += 1
+            if calls == 1 { throw ApiError.network(URLError(.notConnectedToInternet)) }
+            return RadioMapFixture.response()
+        }
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 5_000)
+        XCTAssertEqual(fetches.count, 1)
+        XCTAssertTrue(recorder.fixes.isEmpty)
+
+        await standAt(6.5, 1.5, 15_000)
+        XCTAssertEqual(fetches.count, 2, "잠시 뒤 한 번 더 받는다")
+        XCTAssertTrue(p.isPositioning)
+        XCTAssertFalse(recorder.fixes.isEmpty)
+    }
+
+    func testMapNotFound_isNotRetried() async {
+        mapAnswer = { throw ApiError.notFound(detail: "Not Found") }
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 30_000)
+
+        XCTAssertEqual(fetches.count, 1, "이 경로가 없는 옛 서버 — 다시 물어도 같다")
+        XCTAssertTrue(recorder.fixes.isEmpty)
+        XCTAssertEqual(recorder.floors, ["3"])
+        XCTAssertEqual(logs.filter { $0.contains("NotFound") }.count, 1)
+    }
+
+    func testPause_keepsComputingButEmitsNothing() async {
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+        let before = recorder.fixes.count
+        XCTAssertGreaterThan(before, 0)
+
+        p.pause()
+        await standAt(6.5, 1.5, 3_000)
+        XCTAssertEqual(recorder.fixes.count, before)
+        XCTAssertTrue(p.isPositioning, "계산은 계속 돈다")
+
+        p.resume()
+        await standAt(6.5, 1.5, 1_000)
+        XCTAssertGreaterThan(recorder.fixes.count, before)
+    }
+
+    func testStop_endsPositioning_andStartingAgainFetchesTheMapAgain() async {
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+        p.stop()
+
+        XCTAssertFalse(p.isPositioning)
+        XCTAssertEqual(motions.first?.stops, 1)
+        let before = recorder.fixes.count
+        await standAt(6.5, 1.5, 3_000)
+        XCTAssertEqual(recorder.fixes.count, before)
+
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+        XCTAssertEqual(fetches.count, 2)
+        XCTAssertGreaterThan(recorder.fixes.count, before)
+    }
+
+    func testScanThatCannotBeRestarted_stopsLikeAFailedStart() async {
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+
+        scanner.result = .bluetoothOff   // 그 사이 Bluetooth 가 꺼졌다
+        await silence(6_000)
+
+        XCTAssertFalse(p.isRunning)
+        XCTAssertFalse(p.isPositioning)
+        XCTAssertEqual(recorder.reports.map(\.0), [.bluetoothOff])
+        XCTAssertEqual(recorder.stops, [false])
+        XCTAssertEqual(recorder.floors, ["3", nil])
     }
 }

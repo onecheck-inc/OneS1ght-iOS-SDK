@@ -77,6 +77,8 @@ final class BleFloorProvider: PositioningProvider {
     private let wallClock: () -> Date
     /// 무거운 준비(전파지도·계산기)를 돌릴 곳. 운영은 메인 밖, 테스트는 그 자리에서.
     private let compute: (@escaping @Sendable () -> Any) async -> Any
+    /// 전파지도를 다시 받기 전 기다리기(ms). 운영은 진짜 시간, 테스트는 손으로 돌리는 시계.
+    private let sleep: (Int64) async -> Void
 
     /// - Parameters:
     ///   - anchors: 지금 세션이 받아 둔 등록 목록 — 시작할 때마다 묻는다(키를 바꾸면 세션이 새로 만들어진다).
@@ -92,7 +94,8 @@ final class BleFloorProvider: PositioningProvider {
          wallClock: @escaping () -> Date = { Date() },
          compute: @escaping (@escaping @Sendable () -> Any) async -> Any = { work in
              await Task.detached(priority: .userInitiated) { work() }.value
-         }) {
+         },
+         sleep: @escaping (Int64) async -> Void = { ms in try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000) }) {
         self.anchors = anchors
         self.scanner = scanner
         self.ticker = ticker ?? TaskBleTicker()
@@ -101,6 +104,7 @@ final class BleFloorProvider: PositioningProvider {
         self.motion = motion
         self.wallClock = wallClock
         self.compute = compute
+        self.sleep = sleep
     }
 
     /// 운영 기본 — 지금 세션의 등록 목록 · CoreBluetooth · CoreMotion · 콘솔 전파지도.
@@ -315,7 +319,7 @@ final class BleFloorProvider: PositioningProvider {
                     announcedRetry = true
                     log(.warn, SdkLocalized.format("ble.mapFetchRetry", floor.floorId))
                 }
-                try? await Task.sleep(nanoseconds: UInt64(Self.mapRetryMs) * 1_000_000)
+                await sleep(Self.mapRetryMs)
             case .unusable(let reason)?:
                 // 다시 받아도 같다 — 이 층은 층만 알린다. 다시 켜기 전까지 한 번만 남긴다(maps 에 nil 로 적어 둔다).
                 maps[key] = .some(nil)
