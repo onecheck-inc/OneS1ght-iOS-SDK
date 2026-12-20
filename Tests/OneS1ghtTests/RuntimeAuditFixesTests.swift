@@ -24,7 +24,7 @@ final class RuntimeAuditFixesTests: XCTestCase {
 
     private func point(_ i: Int) -> PositionPoint {
         PositionPoint(floor_id: "F", coordinates: Coordinates(x: Double(i), y: 0, z: 0),
-                      captured_at: "t\(i)")
+                      captured_at: "t\(i)", signal: .uwb)
     }
 
     // MARK: - S1 전송 중 empty()

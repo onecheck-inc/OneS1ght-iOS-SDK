@@ -143,6 +143,15 @@ protocol ExitsZoneBeforeBackground: AnyObject {
     func exitActiveZoneBeforeBackground()
 }
 
+/// 낸 좌표가 어느 신호로 잡은 것인지 밝히는 provider — **SDK 내부 전용**. 코어가 /positioning/logs 점마다 `signal` 로 싣는다.
+///
+/// 따르지 않는 provider(내장 UWB·앱이 넣은 provider)의 좌표는 UWB 로 본다. BleFloorProvider 만 따른다(.ble).
+/// ⚠️ 공개 프로토콜에 넣지 않는다 — 고객 provider 의 구현 의무가 늘어난다(ExitsZoneBeforeBackground 와 같은 이유).
+@MainActor
+protocol PositioningSignalSource: AnyObject {
+    var positioningSignal: PositioningSignal { get }
+}
+
 @MainActor
 public protocol PositioningProviderDelegate: AnyObject {
     /// 좌표 갱신(측위 fix) — SDK가 다운샘플·버퍼링 → positioning/logs

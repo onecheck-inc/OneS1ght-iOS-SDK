@@ -11,7 +11,7 @@ final class TrajectoryBufferTests: XCTestCase {
 
     private func point(_ i: Int) -> PositionPoint {
         PositionPoint(floor_id: "F", coordinates: Coordinates(x: Double(i), y: 0, z: 0),
-                      captured_at: "t\(i)")
+                      captured_at: "t\(i)", signal: .uwb)
     }
 
     // maxPerRequest 단위로 잘라 여러 번 전송 (5개, 상한2 → 2+2+1)

@@ -59,13 +59,14 @@ final class UploadPipeline {
     }
 
     /// 좌표 한 점. 다운샘플을 통과하면 쌓고, 임계에 **닿는 순간** 보낸다.
-    func record(_ coordinates: Coordinates, floorId: String, at capturedAt: Date) {
+    func record(_ coordinates: Coordinates, floorId: String, signal: PositioningSignal, at capturedAt: Date) {
         guard owner() != nil else { return }   // 주인 없는 좌표는 쌓지 않는다 — 다음 프로필에 붙는다
         guard shouldRecord(at: capturedAt) else { return }
         let before = buffer.count
         buffer.add(PositionPoint(floor_id: floorId,
                                  coordinates: coordinates,
-                                 captured_at: SessionCoordinator.iso(capturedAt)))
+                                 captured_at: SessionCoordinator.iso(capturedAt),
+                                 signal: signal))
         // ⚠️ 임계를 **넘어서는 순간에만** 당긴다. 예전엔 `>=` 라, 오프라인에서 한 번 실패해 버퍼가
         //    임계 위에 머무르면 좌표(4Hz)마다 새 전송을 시도했고 실패마다 E5001(ERROR) 로그 전송까지
         //    붙어 기기당 초당 ~8요청이 났다(2026-10-02 감사 S5). 실패분은 60초 타이머가 다시 보낸다.

@@ -77,9 +77,12 @@ protocol BleAnchorsReloadable: AnyObject {
 }
 
 @MainActor
-final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable {
+final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, PositioningSignalSource {
 
     weak var delegate: PositioningProviderDelegate?
+
+    /// 이 provider 가 낸 좌표는 BLE 로 잡은 것이다 — 서버 점마다 `signal: "ble"`.
+    let positioningSignal: PositioningSignal = .ble
 
     /// 진행 로그가 나갈 곳 — SDK 가 표준 디버그 훅에 잇는다.
     var logSink: ((LogLevel, String) -> Void)?

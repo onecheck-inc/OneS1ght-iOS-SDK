@@ -974,7 +974,9 @@ extension SessionCoordinator: PositioningProviderDelegate {
         supervisor.resetAttempts()        // 다시 살아났다 — 다음 고장은 처음부터 센다
         onPosition?(coordinates)          // 앱 훅 — 원속도 유지 (지도 렌더)
         // ⚠️ 서버 전송분만 솎는다. 존 판정(엔진)은 원속도 그대로 — 여기서 솎으면 판정 입력이 줄어든다.
-        uploads.record(coordinates, floorId: floorId, at: capturedAt)
+        // 신호는 좌표를 낸 provider 가 정한다 — BLE provider 만 밝히고, 나머지(내장 UWB·앱이 넣은 provider)는 UWB.
+        let signal = (p as? PositioningSignalSource)?.positioningSignal ?? .uwb
+        uploads.record(coordinates, floorId: floorId, signal: signal, at: capturedAt)
     }
 
     /// 지금 이 provider 의 좌표·판정을 받아도 되는가 — 세션이 돌고 있고, 내려가는 중이 아니고,

@@ -220,6 +220,49 @@ final class SessionCoordinatorTests: XCTestCase {
         await c.stop()
     }
 
+    // MARK: - 점마다 측위 신호(signal) — 콘솔과 맞춘 값 "uwb" | "ble" (2026-12-20)
+
+    /// 보낸 /positioning/logs 첫 요청의 points[].signal 을 JSON 원문 그대로 읽는다(디코더의 기본값에 기대지 않게).
+    private func sentSignals() throws -> [String?] {
+        let logReq = StubURLProtocol.requests.first { $0.path.hasSuffix("/positioning/logs") }
+        let body = try JSONSerialization.jsonObject(with: XCTUnwrap(logReq?.body)) as? [String: Any]
+        let points = try XCTUnwrap(body?["points"] as? [[String: Any]])
+        return points.map { $0["signal"] as? String }
+    }
+
+    // (a) UWB 쪽 provider(내장 UWB·앱이 넣은 provider — Mock 이 그 자리)가 낸 점 → "signal":"uwb" 를 늘 싣는다.
+    func testPositions_fromUwbSideProvider_sendSignalUwb() async throws {
+        routeDefaults()
+        let c = try await makeStarted(flushThreshold: 100)
+        let t0 = Date()
+        provider.simulatePosition(Coordinates(x: 1, y: 2, z: 0), floorId: "F", at: t0)
+        provider.simulatePosition(Coordinates(x: 3, y: 4, z: 0), floorId: "F", at: t0.addingTimeInterval(1))
+
+        await c.stop()
+
+        XCTAssertEqual(try sentSignals(), ["uwb", "uwb"])
+    }
+
+    // (b) BLE provider(BleFloorProvider)가 낸 점 → "signal":"ble".
+    func testPositions_fromBleProvider_sendSignalBle() async throws {
+        routeDefaults()
+        let ticker = ManualBleTicker()
+        let ble = BleFloorProvider(
+            anchors: { [BleAnchorFloor(buildingId: "B1", floorId: "F",
+                                       anchors: [BleAnchor(id: 1, name: "A", mac: "02:00:00:00:00:01")])] },
+            scanner: FakeBleScanner(clock: { ticker.now }), matchByName: false, ticker: ticker, nowMs: { ticker.now })
+        let c = try await Fixture.started(ble, flushThreshold: 100)
+        XCTAssertTrue(ble.isRunning)
+        let t0 = Date()
+        // 전파지도 계산이 낸 것과 같은 길(delegate.didUpdate)로 좌표를 올린다.
+        ble.delegate?.provider(ble, didUpdate: Coordinates(x: 5, y: 6, z: 0), floorId: "F", at: t0)
+        ble.delegate?.provider(ble, didUpdate: Coordinates(x: 7, y: 8, z: 0), floorId: "F", at: t0.addingTimeInterval(1))
+
+        await c.stop()
+
+        XCTAssertEqual(try sentSignals(), ["ble", "ble"])
+    }
+
     // S4 — 좌표마다 층 설정(/positioning/floors/{id})을 서버에 묻지 않는다. 예전엔 404 가 아닌 실패(5xx·401)를
     // 기억하지 않아 다음 좌표에서 또 물었고(기기마다 초당 몇 번), 받은 값은 아무도 안 읽었다.
     func testPositions_doNotFetchFloorConfig() async throws {
