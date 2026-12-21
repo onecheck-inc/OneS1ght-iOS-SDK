@@ -1,11 +1,15 @@
 {
   "platform": "ios",
-  "sdkVersion": "0.2.9",
+  "sdkVersion": "0.2.10",
   "language": "swift",
   "requirements": {
     "positioning": {
       "os": "iOS 27.0+",
       "device": "iPhone 12 or later (UWB)"
+    },
+    "blePositioning": {
+      "os": "iOS 18.0+",
+      "device": "UWB 를 쓸 수 없는 iPhone — 그 건물에 콘솔 BLE 기기가 등록돼 있을 때"
     },
     "package": {
       "os": "iOS 18.0+"
@@ -22,7 +26,8 @@
     "좌표 버퍼는 메모리에 있어 앱이 강제 종료되면 미전송분이 사라진다 (E5006).",
     "pause() 는 엔진을 끄지 않는다. 잠깐 멈추는 데 end() 를 쓰면 로케이터를 처음부터 다시 찾는다.",
     "SDK enum(ConfigChange·SdkErrorCode·ZoneEvent·FloorSession.StopReason·PermissionStatus 등)은 마이너 판에서 케이스가 늘 수 있다. switch 에는 @unknown default 를 둔다.",
-    "엔진이 다시 켜지지 않으면 SDK 가 세션을 닫고 onStopped(.engineFailed) 를 부른다 — isRunning 이 false 가 되어 begin() 이 다시 먹는다."
+    "엔진이 다시 켜지지 않으면 SDK 가 세션을 닫고 onStopped(.engineFailed) 를 부른다 — isRunning 이 false 가 되어 begin() 이 다시 먹는다.",
+    "UWB 를 쓸 수 없는 기기(iOS 27 미만·UWB 미지원)는 그 건물에 콘솔(스페이스 스튜디오 → BLE 탭)에 등록된 BLE 기기가 있으면 begin() 이 BLE 로 측위한다 — 층은 onFloorDetected, 좌표는 onPosition 으로 오고 구역 이벤트(onZoneEnter·onZoneExit·onZoneDwell·onTriggers)는 오지 않는다. 쓸 수 있는 등록 기기가 없으면 예전처럼 E2001/E2002 를 던진다. 이 기기에서 requestPermission() 은 .unsupported, deviceAvailability 는 UWB 기준의 답이므로 둘로 측위 화면을 막지 않는다."
   ],
   "steps": [
     {
@@ -49,8 +54,8 @@
       "title": "권한 — 위치는 SDK 가, Nearby Interaction 은 앱이 시점을 정한다",
       "order": 2,
       "language": "swift",
-      "code": "// 위치·정밀 위치 권한은 begin() 이 엔진을 켤 때 SDK 가 직접 요청한다 — 앱은 Info.plist 문구만 넣는다(iOS 27.2+ '항상' 은 아래).\n// Nearby Interaction 권한은 확인과 요청이 분리되지 않는다 — 부르는 순간 시스템 창이 뜬다.\nswitch await OneS1ght.requestPermission() {\ncase .authorized:  break\ncase .denied:      showSettingsGuide()      // 앱에서 재요청 불가 — 설정 앱으로\ncase .unsupported: showUnsupportedNotice()\n@unknown default:  break\n}\n\n// iOS 27.2 이상: 층을 찾으려면 위치 권한이 '항상' 이어야 한다(엔진이 BLE 비콘 영역 감시로 층을 고른다).\n// SDK 는 '항상' 을 요청하지 않는다 — '앱 사용 중' 이 허용된 직후 앱이 CLLocationManager 로 한 번 요청한다.\nfunc locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {\n    if manager.authorizationStatus == .authorizedWhenInUse {\n        manager.requestAlwaysAuthorization()   // iOS 는 이 창을 앱마다 한 번만 띄운다\n    }\n}",
-      "warning": "위치 권한을 거부하면 측위가 시작되지 않고 E2003 이 남으며 세션이 닫힌다(onStopped(.engineFailed)). NSLocationWhenInUseUsageDescription 이 없으면 iOS 가 요청을 조용히 무시하므로 SDK 가 시작을 접고 E2003(Info.plist missing …)을 남긴다. iOS 27.2 이상에서 위치 권한이 '앱 사용 중' 이면 시스템이 비콘 영역을 계속 '밖' 으로 알려 층을 못 찾고 E3007 이 남는다 — '항상' 을 거절해도 SDK 는 시작을 막지 않으니 설정 앱으로 안내한다. iOS 27.1 이하는 '앱 사용 중' 으로 된다."
+      "code": "// 위치·정밀 위치 권한은 begin() 이 엔진을 켤 때 SDK 가 직접 요청한다 — 앱은 Info.plist 문구만 넣는다(iOS 27.2+ '항상' 은 아래).\n// Nearby Interaction 권한은 확인과 요청이 분리되지 않는다 — 부르는 순간 시스템 창이 뜬다.\nswitch await OneS1ght.requestPermission() {\ncase .authorized:  break\ncase .denied:      showSettingsGuide()      // 앱에서 재요청 불가 — 설정 앱으로\ncase .unsupported: break                 // UWB 없는 기기 — BLE 측위 여부는 begin() 이 정한다\n@unknown default:  break\n}\n\n// iOS 27.2 이상: 층을 찾으려면 위치 권한이 '항상' 이어야 한다(엔진이 BLE 비콘 영역 감시로 층을 고른다).\n// SDK 는 '항상' 을 요청하지 않는다 — '앱 사용 중' 이 허용된 직후 앱이 CLLocationManager 로 한 번 요청한다.\nfunc locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {\n    if manager.authorizationStatus == .authorizedWhenInUse {\n        manager.requestAlwaysAuthorization()   // iOS 는 이 창을 앱마다 한 번만 띄운다\n    }\n}",
+      "warning": "위치 권한을 거부하면 측위가 시작되지 않고 E2003 이 남으며 세션이 닫힌다(onStopped(.engineFailed)). NSLocationWhenInUseUsageDescription 이 없으면 iOS 가 요청을 조용히 무시하므로 SDK 가 시작을 접고 E2003(Info.plist missing …)을 남긴다. iOS 27.2 이상에서 위치 권한이 '앱 사용 중' 이면 시스템이 비콘 영역을 계속 '밖' 으로 알려 층을 못 찾고 E3007 이 남는다 — '항상' 을 거절해도 SDK 는 시작을 막지 않으니 설정 앱으로 안내한다. iOS 27.1 이하는 '앱 사용 중' 으로 된다. UWB 를 쓸 수 없는 기기에서 requestPermission() 은 팝업 없이 .unsupported 다 — BLE 측위는 begin() 이 BLE 스캔을 시작할 때 Bluetooth 권한만 묻는다. NSBluetoothAlwaysUsageDescription 이 없으면 BLE 스캔을 시작하지 않고 E2003(reason=info_plist_missing)을 남긴다(앱은 종료되지 않는다)."
     },
     {
       "id": "initialize",
@@ -63,7 +68,7 @@
         "E1003",
         "E5001"
       ],
-      "warning": "initialize 는 건물·층을 조회하지 않는다. 공간 선택은 별도 단계다. 기기 지원 여부도 여기서 보지 않는다 — UWB 없는 기기도 통과하고, 측위 시작(begin) 에서만 E2001/E2002 로 막힌다.",
+      "warning": "initialize 는 건물·층을 조회하지 않는다. 공간 선택은 별도 단계다. 기기 지원 여부도 여기서 보지 않는다 — UWB 없는 기기도 통과하고, 측위 시작(begin) 에서 그 건물에 쓸 수 있는 BLE 기기가 없을 때만 E2001/E2002 로 막힌다.",
       "expectedLog": "[I1001] 초기화 완료 — tenant=…"
     },
     {
@@ -113,7 +118,7 @@
         "E2002",
         "E2003"
       ],
-      "warning": "floorSession() 은 항상 같은 인스턴스를 돌려준다. UWB 라디오·판정 엔진·좌표 버퍼가 기기당 하나뿐이다.",
+      "warning": "floorSession() 은 항상 같은 인스턴스를 돌려준다. UWB 라디오·판정 엔진·좌표 버퍼가 기기당 하나뿐이다. UWB 를 쓸 수 없는 기기에서는 그 건물의 콘솔 BLE 기기로 측위한다 — 구역 이벤트(onZoneEnter·onZoneExit·onZoneDwell·onTriggers)는 오지 않고, 전파지도가 없는 층은 층만 알린다(E3010). BLE 스캔을 시작하지 못하면 세션을 닫는다(onStopped(.engineFailed) · E2003 권한/Info.plist · E2004 Bluetooth 꺼짐).",
       "expectedLog": "[I4001] 측위 시작 — visitor=v-20260820-001"
     },
     {
@@ -147,7 +152,8 @@
       "title": "기기 지원 분기 (선택)",
       "order": 11,
       "language": "swift",
-      "code": "// 네트워크를 타지 않고 즉시 답한다 — initialize 전에도 부를 수 있다.\nswitch OneS1ght.deviceAvailability {\ncase .available:          break\ncase .osVersionTooLow:    showNotice(\"iOS 27 이상이 필요합니다\")\ncase .deviceNotSupported: hidePositioningFeatures()\n}"
+      "code": "// 네트워크를 타지 않고 즉시 답한다 — initialize 전에도 부를 수 있다.\nswitch OneS1ght.deviceAvailability {\ncase .available:          break                    // UWB 측위\ncase .osVersionTooLow,\n     .deviceNotSupported: break                    // UWB 기준의 답 — 건물에 BLE 기기가 있으면 begin() 이 BLE 로 측위한다\n}\n// 측위 화면을 막을지는 begin() 의 throw(E2001·E2002)로 정한다.",
+      "warning": "deviceAvailability 는 UWB 기준의 답이다. UWB 를 쓸 수 없는 기기도 그 건물에 콘솔 BLE 기기가 있으면 begin() 이 BLE 로 측위하므로, 이 값으로 측위 화면을 숨기지 않는다."
     },
     {
       "id": "debugLog",
