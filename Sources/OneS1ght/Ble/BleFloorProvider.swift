@@ -15,8 +15,9 @@
 //  · 흉내 막기(iOS 만 — [matchByName]): iPhone 은 스캔 MAC 을 주지 않아, 광고에 MAC 이 없는 기기(AN500)는 디바이스 이름으로
 //    맞추고 아래 셋으로 지킨다. Android 는 MAC 으로만 맞추므로 셋 다 끈다.
 //    ① 층은 그 층 기기 둘 이상(마스터가 있으면 마스터 포함)이 함께 들려야 정한다 — BleFloorDetector(minHeard).
-//    ② 같은 디바이스 이름을 폰이 본 서로 다른 기기 둘이 함께([nameConflictWindowMs] 안) 광고하면, 그 등록 기기는 세션
-//       동안 버린다(층·좌표 둘 다). 한 번 남긴다(E3011 `name=… ids=n`).
+//    ② 같은 디바이스 이름을 폰이 본 서로 다른 기기가 그 이름으로 등록된 기기 수(층을 걸쳐 센 수)보다 많이 함께
+//       ([nameConflictWindowMs] 안) 광고하면, 그 이름의 등록 기기는 세션 동안 버린다(층·좌표 둘 다). 한 번 남긴다(E3011 `name=… ids=n`).
+//       콘솔은 이름 겹침을 같은 층 안에서만 막는다 — 다른 층에 같은 이름이 정당하게 있으면 그 수만큼은 겹침이 아니다.
 //    ③ 전파지도와 계속 크게 어긋나는 기기는 세션 동안 좌표 계산에서 뺀다 — BlePositionTracker. 한 번 남긴다(E3011 `reason=outlier`).
 //  · **구역 이벤트는 내지 않는다.**
 //  · 전파지도·계산기 준비는 칸 수에 따라 오래 걸린다 — 메인(앱 화면) 밖에서 하고, 끝난 뒤 메인에서 아직 그 층인지 보고 켠다.
@@ -198,8 +199,10 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
     /// 마지막으로 남긴 「MAC 없는 등록 기기」 수 — 같은 수를 되풀이해 남기지 않는다.
     private var warnedWithoutMac = 0
 
-    /// ② 등록 기기(ID)마다 디바이스 이름으로 들린 기기 식별자와 그 마지막 시각 — 이번 세션.
-    private var nameSightings: [Int64: [UUID: Int64]] = [:]
+    /// ② 디바이스 이름(BleAnchorMatcher.nameKey)마다 그 이름으로 들린 기기 식별자와 그 마지막 시각 — 이번 세션.
+    private var nameSightings: [String: [UUID: Int64]] = [:]
+    /// ② 디바이스 이름(nameKey)마다 그 이름으로 등록된 기기 수 — 층을 걸쳐 센다(등록 목록을 읽을 때마다 다시 센다).
+    private var registeredPerName: [String: Int] = [:]
     /// ② 이름이 겹쳐 이번 세션 동안 버린 등록 기기(ID). 들려도 층·좌표에 쓰지 않는다.
     private var conflicted = Set<Int64>()
     /// ③ 계속 어긋나 이번 세션 동안 좌표 계산에서 뺀 등록 기기(ID).
@@ -209,7 +212,8 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
 
     func start() {
         if isRunning { return }
-        let (list, withoutMac) = Self.usable(anchors())
+        let raw = anchors()
+        let (list, withoutMac) = Self.usable(raw)
         if list.isEmpty {
             // 등록된 기기가 없으면 층을 고를 근거가 없다 — 다시 켜 봐도 같다.
             fail(.floorNotDetected, "ble anchors=0", retryable: false)
@@ -220,6 +224,7 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
         detector = makeDetector(list)
         heard.removeAll()
         nameSightings.removeAll()
+        registeredPerName = Self.registeredPerName(raw)
         conflicted.removeAll()
         outliers.removeAll()
         warnedWithoutMac = 0
@@ -256,9 +261,13 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
     private func onAdvert(_ adv: BleAdvert) {
         guard isRunning, adv.rssi != Self.rssiUnknown, let hits = matcher?.match(adv), !hits.isEmpty else { return }
         let now = nowMs()
+        // ② 이름으로 맞춘 광고(같은 이름이 여러 층에 등록돼 있으면 그 층들 모두 hit)는 이름 하나로 센다.
+        if let name = adv.name, let peripheral = adv.peripheralId, hits.contains(where: { $0.byName }) {
+            noteNameSighting(name, hits, peripheral, now)
+        }
         for hit in hits {
+            guard floors.indices.contains(hit.floor), floors[hit.floor].anchors.indices.contains(hit.anchor) else { continue }
             let anchor = floors[hit.floor].anchors[hit.anchor]
-            if hit.byName, let peripheral = adv.peripheralId { noteNameSighting(anchor, peripheral, now) }
             if conflicted.contains(anchor.id) { continue }   // ② 흉내 의심 — 층에도 좌표에도 쓰지 않는다
             detector?.onHit(floor: hit.floor, anchor: hit.anchor, rssi: adv.rssi, nowMs: now)
             heard.insert(Int64(hit.floor) << 32 | Int64(hit.anchor))
@@ -294,20 +303,30 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
         }
     }
 
-    /// ② 디바이스 이름으로 맞춘 광고 — 그 등록 기기를 광고한 기기(폰이 본 식별자)를 적어 두고, 서로 다른 기기 둘이
-    /// [nameConflictWindowMs] 안에 함께 들리면 그 등록 기기를 세션 동안 버린다. 주소를 바꿔 가며 광고하는 기기는 식별자가
-    /// 바뀌어도 옛 것이 곧 조용해지므로 겹침으로 치지 않는다 — 둘이 **함께** 들릴 때만 흉내로 본다.
-    private func noteNameSighting(_ anchor: BleAnchor, _ peripheral: UUID, _ now: Int64) {
-        if conflicted.contains(anchor.id) { return }
-        var seen = (nameSightings[anchor.id] ?? [:]).filter { now - $0.value < Self.nameConflictWindowMs }
+    /// ② 디바이스 이름으로 맞춘 광고 — 그 이름을 광고한 기기(폰이 본 식별자)를 이름마다 적어 두고, [nameConflictWindowMs] 안에
+    /// 함께 들린 서로 다른 기기가 **그 이름으로 등록된 기기 수(층을 걸쳐 센 수)보다 많으면** 그 이름의 등록 기기를 모두 세션 동안
+    /// 버린다. 다른 층에 같은 이름이 정당하게 있으면(콘솔은 같은 층 안에서만 겹침을 막는다) 그 수만큼은 겹침이 아니다.
+    /// 주소를 바꿔 가며 광고하는 기기는 식별자가 바뀌어도 옛 것이 곧 조용해지므로 겹침으로 치지 않는다 — **함께** 들릴 때만 센다.
+    private func noteNameSighting(_ name: String, _ hits: [BleAnchorMatcher.Hit], _ peripheral: UUID, _ now: Int64) {
+        var named: [(hit: BleAnchorMatcher.Hit, anchor: BleAnchor)] = []
+        for hit in hits where hit.byName {
+            guard floors.indices.contains(hit.floor), floors[hit.floor].anchors.indices.contains(hit.anchor) else { continue }
+            named.append((hit, floors[hit.floor].anchors[hit.anchor]))
+        }
+        guard let first = named.first, named.contains(where: { !conflicted.contains($0.anchor.id) }) else { return }
+        let key = BleAnchorMatcher.nameKey(name)
+        var seen = (nameSightings[key] ?? [:]).filter { now &- $0.value < Self.nameConflictWindowMs }
         seen[peripheral] = now
-        nameSightings[anchor.id] = seen
-        guard seen.count >= 2 else { return }
-        conflicted.insert(anchor.id)
-        nameSightings[anchor.id] = nil
-        if let t = tracker, let map = trackerMap { t.exclude(anchorIndex: map.anchorIndex(anchor.id)) }
-        log(.warn, SdkLocalized.format("ble.nameConflict", anchor.name, seen.count))
-        delegate?.provider(self, didReport: .bleDeviceUnverified, context: "name=\(anchor.name) ids=\(seen.count)")
+        nameSightings[key] = seen
+        let registered = Swift.max(registeredPerName[key] ?? 0, named.count)
+        guard seen.count > registered else { return }
+        nameSightings[key] = nil
+        for (hit, anchor) in named {
+            conflicted.insert(anchor.id)
+            if hit.floor == trackerFloor, let t = tracker, let map = trackerMap { t.exclude(anchorIndex: map.anchorIndex(anchor.id)) }
+        }
+        log(.warn, SdkLocalized.format("ble.nameConflict", first.anchor.name, seen.count))
+        delegate?.provider(self, didReport: .bleDeviceUnverified, context: "name=\(first.anchor.name) ids=\(seen.count)")
     }
 
     /// 잡았던 층을 잃었다고 알리고 다시 찾는다. 미탐지 알림도 여기서부터 다시 잰다. (층과 계산은 부르는 쪽이 이미 내려놓았다.)
@@ -499,7 +518,8 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
     /// · 목록이 비었으면 처음 켤 때 기기가 없는 것과 같이 멈춘다(`ble anchors=0`).
     func reloadAnchors(radioMaps: BleRadioMapReload = .keep) {
         guard isRunning else { return }
-        let (list, withoutMac) = Self.usable(anchors())
+        let raw = anchors()
+        let (list, withoutMac) = Self.usable(raw)
         if list.isEmpty {
             isRunning = false
             scanner.stop()
@@ -509,6 +529,7 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
             return
         }
         warnWithoutMac(withoutMac)
+        registeredPerName = Self.registeredPerName(raw)
         var restart = false
         if list != floors { restart = replaceFloors(with: list) }
         if radioMaps != .keep { maps.removeAll() }
@@ -592,6 +613,19 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
             return macs > 0
         }
         return (list, withoutMac)
+    }
+
+    /// ② 디바이스 이름(nameKey)마다 그 이름으로 등록된 서로 다른 기기 수 — 층을 걸쳐, MAC 이 없는 기기도 센다(맞추지 않을 뿐
+    /// 같은 이름으로 광고는 한다). 이름이 빈 기기는 이름으로 맞추지 않으므로 세지 않는다.
+    private static func registeredPerName(_ raw: [BleAnchorFloor]) -> [String: Int] {
+        var ids: [String: Set<Int64>] = [:]
+        for floor in raw {
+            for anchor in floor.anchors {
+                let key = BleAnchorMatcher.nameKey(anchor.name)
+                if !key.isEmpty { ids[key, default: []].insert(anchor.id) }
+            }
+        }
+        return ids.mapValues { $0.count }
     }
 
     /// 층마다 마스터 기기(콘솔에서 지정, 층마다 한 대) — 들리면 그 층으로 바로 정한다.

@@ -1,8 +1,8 @@
 //
 //  BleFloorProviderSpoofTests.swift
 //  iOS 만의 흉내 막기 — iPhone 은 스캔 MAC 을 주지 않아, 광고에 MAC 이 없는 기기(AN500)는 디바이스 이름으로 맞추고
-//  셋으로 지킨다: ① 층은 기기 둘 이상(마스터 포함)이 함께 들려야 정한다 · ② 같은 이름을 다른 기기가 함께 광고하면 그 등록
-//  기기를 세션 동안 버린다(E3011) · ③ 전파지도와 계속 어긋나는 기기는 좌표 계산에서 뺀다(E3011).
+//  셋으로 지킨다: ① 층은 기기 둘 이상(마스터 포함)이 함께 들려야 정한다 · ② 같은 이름을 등록된 수(층을 걸쳐 센 수)보다 많은
+//  기기가 함께 광고하면 그 이름의 등록 기기를 세션 동안 버린다(E3011) · ③ 전파지도와 계속 어긋나는 기기는 좌표 계산에서 뺀다(E3011).
 //  provider 는 운영 iOS 값(matchByName 켬)으로 돈다. 값은 전부 지어낸 것이다.
 //
 
@@ -139,6 +139,48 @@ final class BleFloorProviderSpoofTests: XCTestCase {
             ticker.advance(500)
         }
         XCTAssertTrue(unverified.isEmpty)
+    }
+
+    // ② 같은 이름이 다른 층에 정당하게 있다(리뷰 ③ — 콘솔은 같은 층 안에서만 이름 겹침을 막는다).
+
+    private let sameNameOnTwoFloors = [
+        BleAnchorFloor(buildingId: "b-1", floorId: "3", anchors: [BleAnchor(id: 1, name: "Entrance", mac: "02:00:00:00:03:01"),
+                                                                 BleAnchor(id: 2, name: "AN500:03:02", mac: "02:00:00:00:03:02")]),
+        BleAnchorFloor(buildingId: "b-1", floorId: "4", anchors: [BleAnchor(id: 3, name: "Entrance", mac: "02:00:00:00:04:01"),
+                                                                 BleAnchor(id: 4, name: "AN500:04:02", mac: "02:00:00:00:04:02")]),
+    ]
+
+    /// 두 층에 같은 이름이 한 대씩 — 폰이 그 이름을 두 기기에서 함께 들어도 겹침이 아니다. 셋째가 나오면 겹침이다.
+    func testSameNameOnTwoFloors_twoPeripheralsAreNotAConflict_aThirdIs() {
+        let p = provider(sameNameOnTwoFloors)
+        p.start()
+        let entrance3 = UUID(), entrance4 = UUID()
+        hearFor(3_000, [("Entrance", entrance3), ("Entrance", entrance4), ("AN500:03:02", phoneSeesB)])
+        XCTAssertTrue(unverified.isEmpty, "등록된 수(2)만큼은 겹침이 아니다")
+        XCTAssertEqual(recorder.floors, ["3"], "이름 맞추기는 그대로 — 두 층 모두에 들린 것으로 치고 3층 기기 둘이 함께 들린다")
+
+        hearFor(1_000, [("Entrance", entrance3), ("Entrance", entrance4), ("Entrance", spoofer), ("AN500:03:02", phoneSeesB)])
+        XCTAssertEqual(unverified, ["name=Entrance ids=3"], "등록된 수보다 많으면 겹침 — 한 번 남긴다")
+
+        // 그 이름의 등록 기기는 두 층 모두 버린다 — 그 이름만 들리면 층의 기기가 안 들리는 것과 같아 20초 뒤 잃는다.
+        hearFor(21_000, [("Entrance", entrance3), ("Entrance", entrance4)])
+        XCTAssertEqual(recorder.floors, ["3", nil])
+        XCTAssertEqual(unverified.count, 1)
+    }
+
+    /// MAC 이 없어 맞추지 않는 등록 기기도 그 이름으로 광고는 한다 — 등록된 수에 센다.
+    func testSameNameRegisteredWithoutMac_countsTowardsTheRegisteredNumber() {
+        let list = [
+            BleAnchorFloor(buildingId: "b-1", floorId: "3", anchors: [BleAnchor(id: 1, name: "Entrance", mac: "02:00:00:00:03:01"),
+                                                                     BleAnchor(id: 2, name: "AN500:03:02", mac: "02:00:00:00:03:02")]),
+            BleAnchorFloor(buildingId: "b-1", floorId: "4", anchors: [BleAnchor(id: 3, name: "Entrance"),
+                                                                     BleAnchor(id: 4, name: "AN500:04:02", mac: "02:00:00:00:04:02")]),
+        ]
+        let p = provider(list)
+        p.start()
+        hearFor(3_000, [("Entrance", phoneSeesA), ("Entrance", spoofer), ("AN500:03:02", phoneSeesB)])
+        XCTAssertTrue(unverified.isEmpty)
+        XCTAssertEqual(recorder.floors, ["3"])
     }
 }
 

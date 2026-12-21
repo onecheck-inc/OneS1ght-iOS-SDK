@@ -322,6 +322,25 @@ final class BleFloorProviderFloorTests: XCTestCase {
         XCTAssertEqual(recorder.floors, ["3"])
         XCTAssertTrue(logs.contains { $0.contains("(master)") })
     }
+
+    /// 마스터가 일부 층에만 있다(리뷰 ④) — 마스터 없는 1층에 서 있는데 위층 마스터가 바닥 너머 -80 dBm 으로 들려도 1층이다.
+    func testFloorWithoutAMaster_isNotLostToAFaintMasterUpstairs() {
+        let ground = BleAnchorFloor(buildingId: "b-1", floorId: "1", anchors: (0..<8).map { i in
+            BleAnchor(id: Int64(20 + i), name: "G\(i)", mac: String(format: "02:00:00:00:01:%02X", i))
+        })
+        let upstairs = BleAnchorFloor(buildingId: "b-1", floorId: "2", anchors: [
+            BleAnchor(id: 30, name: "M2", mac: "02:00:00:00:02:01", isMaster: true),
+            BleAnchor(id: 31, name: "B2", mac: "02:00:00:00:02:02")])
+        let p = provider([ground, upstairs])
+        p.start()
+        for _ in 0..<4 {
+            for i in 0..<8 { scanner.hear(String(format: "02:00:00:00:01:%02X", i), rssi: -60) }
+            scanner.hear("02:00:00:00:02:01", rssi: -80)
+            ticker.advance(500)
+        }
+        XCTAssertEqual(recorder.floors, ["1"])
+        XCTAssertFalse(logs.contains { $0.contains("(master)") })
+    }
 }
 
 // MARK: - 좌표 (전파지도가 있는 층)

@@ -4,8 +4,10 @@
 //
 //  · 세기 값 = 최근 3초에 가장 세게 들린 세기를 0~1 로 바꾼 것. -100 dBm 이하는 0, -40 dBm 이상은 1 이다.
 //  · **마스터가 먼저다**(2026-12-19 사용자: 층마다 BLE 기기 하나를 마스터로 지정 — 들어오면 자동으로 수신).
-//    어느 층 마스터든 [minMasterScore] 이상으로 들리면 층 점수 = 그 층 마스터의 세기 값이다. 그렇지 않을 때만
-//    층 점수 = 그 층 기기들 세기 값의 합(예전 규칙)으로 고른다.
+//    이번 판정에 들린 층(기기 세기 합이 0 보다 큰 층)이 **모두 마스터를 가졌고** 그중 어느 층 마스터든 [minMasterScore]
+//    이상으로 들리면 층 점수 = 그 층 마스터의 세기 값이다. 그렇지 않을 때는 층 점수 = 그 층 기기들 세기 값의 합(예전 규칙)으로 고른다.
+//    ⚠️ 마스터 없는 층이 하나라도 들리면 합 규칙이다 — 마스터 점수만 쓰면 마스터 없는 층은 0점이라, 그 층에 서 있어도 위층
+//       마스터가 바닥 너머로 -80 dBm 만 들려도 위층으로 정했다(2026-12-21 리뷰 ④).
 //    ⚠️ 합 규칙은 등록 기기가 많은 층으로 쏠린다 — 내 층 2대 -62 dBm(1.27점)보다 위층 8대 -85 dBm(2.0점)이 이긴다.
 //       마스터는 층마다 한 대라 그 쏠림이 없다.
 //  · 1등 층의 점수가 최소 점수(마스터 [minMasterScore] · 합 [minScore]) 이상이고 2등의 [winRatio] 배 이상인 판정이
@@ -112,18 +114,21 @@ final class BleFloorDetector {
     func evaluate(nowMs: Int64) -> Int {
         let nowId = KMath.floorDiv(nowMs, BleFloorDetector.bucketMs)
         var strongestMaster = 0.0
+        var heardFloorsHaveMasters = true
         for f in 0..<floorCount {
             var sum = 0.0
             for a in bucketMax[f].indices { sum += strength(f, a, nowId) }
             sumScores[f] = sum
             let m = f < masters.count ? masters[f] : BleFloorDetector.NONE
-            masterScores[f] = (m >= 0 && m < bucketMax[f].count) ? strength(f, m, nowId) : 0.0
+            let hasMaster = m >= 0 && m < bucketMax[f].count
+            if sum > 0.0 && !hasMaster { heardFloorsHaveMasters = false }
+            masterScores[f] = hasMaster ? strength(f, m, nowId) : 0.0
             if let minHeard { eligible[f] = corroborated(f, master: m, need: f < minHeard.count ? minHeard[f] : 0, nowId) }
             if eligible[f] && masterScores[f] > strongestMaster { strongestMaster = masterScores[f] }
         }
-        // 마스터가 충분히 세게 들리면 마스터끼리 겨룬다. 아니면(마스터가 없거나 멀다) 예전처럼 층마다 합으로 겨룬다 —
-        // 바닥 너머로 약하게 새는 다른 층 마스터 하나 때문에 층을 못 정하는 일이 없게.
-        byMaster = strongestMaster >= BleFloorDetector.minMasterScore
+        // 들린 층이 모두 마스터를 가졌고 마스터가 충분히 세게 들리면 마스터끼리 겨룬다. 아니면(마스터 없는 층이 들린다 ·
+        // 마스터가 멀다) 예전처럼 층마다 합으로 겨룬다 — 바닥 너머로 새는 다른 층 마스터 하나 때문에 층을 잘못 정하지 않게.
+        byMaster = heardFloorsHaveMasters && strongestMaster >= BleFloorDetector.minMasterScore
         let source = byMaster ? masterScores : sumScores
         let minScore = byMaster ? BleFloorDetector.minMasterScore : BleFloorDetector.minScore
         var best = BleFloorDetector.NONE
