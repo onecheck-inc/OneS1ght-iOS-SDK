@@ -99,6 +99,9 @@ public final class FloorSession {
             guard let floors = coordinator.bleAnchorFloors, BleFloorProvider.hasUsableAnchors(floors) else { throw blocked }
             let ble = bleProvider ?? Self.bleProviderFactory()
             bleProvider = ble
+            // 앱이 직접 켜는 것 — 받아 둔 전파지도는 버리고 새로 받는다(측위를 끈 동안 콘솔에서 바뀐 맞춤 위치·정북을 놓치지 않게).
+            // 배경에 다녀오는 멈춤·켜기는 이 길을 타지 않아 지도를 다시 받지 않는다.
+            (ble as? BleFloorProvider)?.forgetRadioMaps()
             try await begin(provider: ble)
             return
         }

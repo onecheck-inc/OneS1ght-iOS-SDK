@@ -642,6 +642,21 @@ final class BleFloorProviderPositionTests: XCTestCase {
         XCTAssertGreaterThan(recorder.fixes.count, before)
     }
 
+    /// 앱이 begin() 으로 직접 켤 때는 받아 둔 전파지도를 버리고 새로 받는다 — 측위를 끈 동안 콘솔에서 바뀐 맞춤 위치·정북을
+    /// 놓치지 않게(그 사이 ble.changed 는 버려진다). 돌고 있을 때 부르면 아무것도 버리지 않는다. Android 와 같은 장면.
+    func testForgetRadioMaps_onExplicitBegin_fetchesAgain() async {
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+        p.forgetRadioMaps() // 도는 중 — 버리지 않는다
+        p.stop()
+        p.forgetRadioMaps() // begin() 이 부르는 자리
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+        XCTAssertEqual(fetches.count, 2, "직접 켜면 전파지도를 다시 받는다")
+        XCTAssertTrue(p.isPositioning)
+    }
+
     /// 멈춘 사이 그 층의 등록 기기가 바뀌었으면 그 층의 지도는 버리고 다시 받는다(지도는 그 층의 기기로 차린 것이다).
     func testStop_devicesOfTheFloorChangedMeanwhile_fetchesTheMapAgain() async {
         let p = provider()

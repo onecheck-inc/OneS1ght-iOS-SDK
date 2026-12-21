@@ -257,6 +257,14 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
         loseFloor()
     }
 
+    /// 받아 둔 전파지도를 모두 버린다 — 앱이 `begin()` 으로 직접 켤 때만 부른다(멈춰 있을 때만). Android `forgetRadioMaps` 와 같다.
+    /// 측위를 끈 동안 온 `ble.changed` 는 코디네이터가 버리므로, 그 사이 콘솔에서 전파지도만 바꿨으면(맞춤 위치·정북) 들고 있던
+    /// 지도가 옛것이다. 앱이 배경에 다녀오는 멈춤·켜기는 이걸 부르지 않아 지도를 다시 받지 않는다.
+    func forgetRadioMaps() {
+        guard !isRunning else { return }
+        maps.removeAll()
+    }
+
     // 일시정지는 좌표를 내보내는 것만 멈춘다 — 스캔과 계산은 계속 돈다(층과 자리를 잃지 않게).
     func pause() { isPaused = true }
     func resume() { isPaused = false }
