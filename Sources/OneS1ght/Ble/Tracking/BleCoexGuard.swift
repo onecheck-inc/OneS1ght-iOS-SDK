@@ -80,7 +80,13 @@ final class BleCoexGuard {
 
     init(anchorCount: Int, deviceOf: [Int]? = nil, ownBlankMs: Int64 = BleCoexGuard.ownScanBlankMs, sink: @escaping Sink) {
         self.anchorCount = anchorCount
-        self.deviceOf = deviceOf ?? Array(0..<anchorCount)
+        // 묶음 표가 기기 수와 다르면(일어나지 않아야 한다 — deviceGroups 는 기기 수만큼 낸다) 기기마다 한 묶음으로 본다.
+        // 표 밖을 읽다 앱이 멈추지 않게.
+        if let deviceOf, deviceOf.count == anchorCount {
+            self.deviceOf = deviceOf
+        } else {
+            self.deviceOf = Array(0..<anchorCount)
+        }
         self.ownBlankMs = ownBlankMs
         self.sink = sink
         recentT = [[Int64]](repeating: [Int64](repeating: 0, count: BleCoexGuard.baselinePackets), count: anchorCount)

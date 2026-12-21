@@ -166,6 +166,15 @@ final class PositionStabilizer {
     }
 
     func apply(_ engineEst: Estimate, belief: [Double], motion: MotionState) -> Estimate {
+        // 엔진은 늘 지도 안의 칸을 고른다. 그래도 칸 번호가 지도 밖이면 그 칸을 읽지 않고 숫자가 아닌 좌표를 낸다 —
+        // provider 가 그 층의 좌표만 끈다(Android 는 여기서 예외로 같은 곳에 닿는다). 앱을 멈추지 않는다.
+        guard engineEst.peakIndex >= 0 && engineEst.peakIndex < index.cellCount && belief.count == index.cellCount else {
+            var out = engineEst
+            out.x = .nan
+            out.y = .nan
+            lastEstimate = out
+            return out
+        }
         let minBleObs = index.isSparseMap ? 1 : 2
         if engineEst.bleUsed >= minBleObs { obsUpdates += 1 }
         let isStationary = motion == .stationary
@@ -285,9 +294,8 @@ final class PositionStabilizer {
 
     private func computeLosTopKCentroid(_ peakIndex: Int, _ belief: [Double]) -> (Double, Double) {
         let table = useWallLogic ? losWithin18 : within18
-        guard peakIndex >= 0 && peakIndex < table.count else {
-            return (index.cells[peakIndex].cx, index.cells[peakIndex].cy)
-        }
+        // 예전엔 번호가 표 밖일 때 그 칸을 읽어(같은 번호라 역시 밖) 앱이 멈췄다 — 읽지 않는다([apply] 가 먼저 거른다).
+        guard peakIndex >= 0 && peakIndex < table.count && peakIndex < index.cellCount else { return (.nan, .nan) }
         // Kotlin `sortedByDescending { belief[it] }.take(LOS_TOP_K)` — 같은 값은 원래 순서대로.
         let top = stableSorted(table[peakIndex]) { belief[$0] > belief[$1] }.prefix(PositionStabilizer.losTopK)
         var wSum = 0.0

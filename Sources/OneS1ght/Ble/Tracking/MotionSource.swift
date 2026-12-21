@@ -53,12 +53,17 @@ protocol MotionSource: AnyObject {
 /// 센서 시각 × 1000 을 그대로 이 시계의 ms 로 쓴다. 측위는 앞 화면에서만 돌아 잠자기 구간은 상관없다.
 enum BleClock {
     static func nowMs() -> Int64 { ms(fromUptime: ProcessInfo.processInfo.systemUptime) }
-    /// 센서가 숫자가 아닌 시각(NaN·무한)이나 Int64 밖의 값을 줘도 앱을 멈추지 않는다 — 0 또는 끝값으로 접는다.
+
+    /// 시각(ms)의 끝 — ±2^53(약 28만 년). 부팅 뒤 시간은 이 안이다.
+    /// Int64 끝값으로 접으면 다음 시각과의 차(걸음 간격·회전 각속도)를 셀 때 정수가 넘쳐 앱이 멈춘다 — 이 안이면 차의 합까지 넘치지 않는다.
+    static let limitMs: Int64 = 1 << 53
+
+    /// 센서가 숫자가 아닌 시각(NaN·무한)이나 터무니없는 값을 줘도 앱을 멈추지 않는다 — 0 또는 ±[limitMs] 로 접는다.
     static func ms(fromUptime seconds: TimeInterval) -> Int64 {
         let ms = (seconds * 1000).rounded()
         guard ms.isFinite else { return 0 }
-        if ms >= 9_223_372_036_854_775_807.0 { return Int64.max }   // 2^63 — Int64 로 못 바꾼다
-        if ms <= -9_223_372_036_854_775_808.0 { return Int64.min }
+        if ms >= Double(limitMs) { return limitMs }
+        if ms <= -Double(limitMs) { return -limitMs }
         return Int64(ms)
     }
 }

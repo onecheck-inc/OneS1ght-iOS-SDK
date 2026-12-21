@@ -2,7 +2,8 @@
 //  BleCrashSafetyTests.swift
 //  SDK 는 남의 앱 안에서 돈다 — 서버·스캔·센서가 이상한 값을 줘도 BLE 측위는 멈출 수 있지만 앱은 죽지 않는다(2026-12-21 사용자).
 //  지어낸 이상값(칸 0개 · 기기 0대 · 아주 큰 칸 번호 · 세기 극단값 · 배열 길이 불일치 · 나침반 NaN · 터무니없는 칸 좌표 ·
-//  숫자가 아닌 센서 시각)을 넣어 끝까지 도는지 본다. 값은 전부 지어낸 것이다.
+//  숫자가 아니거나 끝과 끝을 오가는 센서 시각 · 짧은 회전 행렬 · 계산 안의 약속이 깨진 값)을 넣어 끝까지 도는지 본다.
+//  값은 전부 지어낸 것이다.
 //
 
 import XCTest
@@ -165,9 +166,101 @@ final class BleCrashSafetyTests: XCTestCase {
         XCTAssertEqual(BleClock.ms(fromUptime: .nan), 0)
         XCTAssertEqual(BleClock.ms(fromUptime: .infinity), 0)
         XCTAssertEqual(BleClock.ms(fromUptime: -.infinity), 0)
-        XCTAssertEqual(BleClock.ms(fromUptime: 1e300), Int64.max)
-        XCTAssertEqual(BleClock.ms(fromUptime: -1e300), Int64.min)
+        // Int64 끝값이 아니라 ±2^53 으로 접는다 — 다음 시각과의 차가 넘치지 않게(아래 testExtremeSensorTimes).
+        XCTAssertEqual(BleClock.ms(fromUptime: 1e300), BleClock.limitMs)
+        XCTAssertEqual(BleClock.ms(fromUptime: -1e300), -BleClock.limitMs)
+        XCTAssertEqual(BleClock.ms(fromUptime: 1e17), BleClock.limitMs)
+        XCTAssertEqual(BleClock.ms(fromUptime: 9e12), 9_000_000_000_000_000)
         XCTAssertEqual(BleClock.ms(fromUptime: 12.3456), 12_346)
+    }
+
+    /// 센서 시각이 아주 크거나(1e300 초) 아주 작거나(−1e300 초) 거꾸로 가도 걸음 추적은 돈다 — 예전엔 그런 시각을 Int64 끝값으로
+    /// 접어, 다음 시각과의 차(ms)를 셀 때(회전 각속도 · 걸음 간격) 정수가 넘쳐 앱이 멈췄다.
+    func testExtremeSensorTimes_doNotCrashMotionTracking() {
+        let weird: [TimeInterval] = [-1e300, 1e300, .nan, -.infinity, 0, -1, 1e17, -1e17, 9.3e15, -9.3e15]
+        let t = CoreMotionPdrTracker(clock: { 1_000 }, sensorsForTesting: (game: true, mag: true))
+        t.start(compassOffsetDeg: 30, sparseFastEntry: false)
+        for (k, s) in WalkTrace.samples().enumerated() {
+            // 걷는 기록의 시각을 군데군데 터무니없는 값으로 바꾼다.
+            let tMs = k % 7 == 3 ? BleClock.ms(fromUptime: weird[(k / 7) % weird.count]) : s.tMs
+            t.onGameRotation(tMs: tMs, r: s.r)
+            t.onMagRotation(tMs: tMs, r: s.r, accuracyDeg: .nan)
+            t.onAccelerometer(tMs: tMs, ax: s.ax, ay: s.ay, az: s.az)
+        }
+        _ = t.drainSteps()
+        _ = t.isMoving(nowMs: 10_000)
+
+        // 걸음 판정기에 끝과 끝을 번갈아 넣는다 — 방향 각 · 회전 행렬 · 가속도.
+        let det = StepDetector()
+        let r = MotionPoses.androidR(headingDeg: 10, pitchDeg: 30)
+        for s in weird + weird.reversed() + weird {
+            let tMs = BleClock.ms(fromUptime: s)
+            det.onYaw(tMs: tMs, yawDeg: s.isFinite ? s.truncatingRemainder(dividingBy: 360) : 10)
+            det.onRotation(tMs: tMs, r: r)
+            _ = det.onAccel(tMs: tMs, ax: 0, ay: 0, az: 9.8, r: nil, mapHeadingDeg: 0, rawGyroDeg: 0)
+        }
+        _ = det.isMoving(nowMs: 10_000)
+    }
+
+    /// 회전 행렬이 9칸보다 짧게 와도 그 샘플만 버린다 — 예전엔 9칸을 읽다 앱이 멈췄다.
+    func testShortRotationMatrix_isIgnored() {
+        let t = CoreMotionPdrTracker(clock: { 1_000 }, sensorsForTesting: (game: true, mag: true))
+        t.start(compassOffsetDeg: 30, sparseFastEntry: false)
+        t.onGameRotation(tMs: 1_000, r: [1, 0, 0])
+        t.onMagRotation(tMs: 1_000, r: [], accuracyDeg: .nan)
+        t.onAccelerometer(tMs: 1_020, ax: 0, ay: 0, az: 9.8)
+        XCTAssertFalse(t.hasHeading, "버린 샘플로 방향을 정하지 않는다")
+        t.onGameRotation(tMs: 1_040, r: MotionPoses.androidR(headingDeg: 10, pitchDeg: 30))
+        XCTAssertEqual(t.gyroHeadingDeg, 10, accuracy: 1e-3)
+    }
+
+    // MARK: - 계산 안의 약속(다른 파일이 지키는 것)이 깨져도
+
+    /// 한 번의 관측에 같은 기기가 여러 번 들어와도(기기 수보다 많이) 칸 점수·방향 찾기가 자리 밖을 쓰지 않는다 —
+    /// 예전엔 기기 수만큼 만든 자리에 그 수를 넘겨 써 앱이 멈췄다. (지금은 BlePositionTracker 가 기기마다 한 번만 담는다.)
+    func testObservationWithMoreEntriesThanAnchors_doesNotCrash() {
+        let index = RadioMapFixture.map().index
+        let engine = GridHmmEngine(index: index)
+        let lock = HeadingAutoLock(engine: engine)
+        let obs = Observation(ble: Array(repeating: (anchor: 0, dbm: -60.0), count: index.anchorCount + 3)
+            + [(anchor: 1, dbm: -70.0), (anchor: 1, dbm: -70.0)])
+        for confirmed in [false, true] {
+            let est = engine.tick(dispX: 0, dispY: 0, motion: .walking, headingDeg: 0, headingConfirmed: confirmed, obs: obs)
+            XCTAssertTrue(est.x.isFinite)
+        }
+        _ = lock.tick(rawDx: 0.6, rawDy: 0, stepLenThisTick: 0.6, rawGyroDeg: 0, isStationary: false, obs: obs,
+                      settings: engine.settings)
+    }
+
+    /// 고른 칸 번호가 지도 밖이면 다듬기는 그 칸을 읽지 않고 숫자가 아닌 좌표를 낸다(provider 가 그 층의 좌표만 끈다) —
+    /// 예전엔 「번호가 표 밖이면」 갈래에서 그 칸을 읽어 앱이 멈췄다.
+    func testStabilizerWithPeakOutsideTheMap_returnsNonFinite() {
+        let index = RadioMapFixture.map().index
+        let belief = [Double](repeating: 1.0 / Double(index.cellCount), count: index.cellCount)
+        for peak in [-1, index.cellCount, Int.max, Int.min] {
+            let stabilizer = PositionStabilizer(index: index)
+            let est = Estimate(x: 1, y: 1, rawX: 1, rawY: 1, peakIndex: peak, gridNo: 0, gridX: 0, gridY: 0,
+                               confidence: 0.5, bleUsed: 3, initialized: true)
+            let out = stabilizer.apply(est, belief: belief, motion: .walking)
+            XCTAssertFalse(out.x.isFinite, "\(peak)")
+            XCTAssertFalse(out.y.isFinite, "\(peak)")
+        }
+    }
+
+    /// 같은 신호원 묶음 표가 기기 수와 다르게 와도 튐 막기는 기기마다 한 묶음으로 본다 — 예전엔 표 밖을 읽어 앱이 멈췄다.
+    func testCoexGuardWithShortDeviceGroups_doesNotCrash() {
+        var out: [(Int, Int64, Int)] = []
+        let guardFilter = BleCoexGuard(anchorCount: 3, deviceOf: [0]) { out.append(($0, $1, $2)) }
+        var now: Int64 = 10_000
+        for _ in 0..<3 {
+            for ai in 0..<3 { guardFilter.onPacket(ai, now, -80) }
+            now += 100
+        }
+        // 기기 0·1 이 함께 튄다 — 여럿이 튐(주변 스캔 잡음)인지 볼 때 두 기기의 묶음을 견준다.
+        guardFilter.onPacket(0, now, -40)
+        guardFilter.onPacket(1, now, -40)
+        XCTAssertEqual(guardFilter.externalBursts, 1)
+        XCTAssertEqual(out.count, 9)
     }
 }
 

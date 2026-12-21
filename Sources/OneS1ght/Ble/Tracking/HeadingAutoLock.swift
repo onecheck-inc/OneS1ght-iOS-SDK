@@ -313,6 +313,8 @@ final class HeadingAutoLock {
     ) {
         var m = 0
         for (ai, v) in obs {
+            // 기기마다 한 번만 온다(BlePositionTracker) — 그래도 기기 수보다 많이 오면 자리 밖을 쓰지 않는다(앱이 멈춘다).
+            if m >= a { break }
             if ai < 0 || ai >= a || v.isNaN { continue }
             let anchor = index.anchors[ai]
             if anchor.isTv && !settings.includeTv { continue }

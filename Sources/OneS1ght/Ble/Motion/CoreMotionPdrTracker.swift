@@ -253,6 +253,7 @@ final class CoreMotionPdrTracker: MotionSource {
 
     /// 게임 회전(자력계 없음) 한 샘플. `r` = Android 규약 회전 행렬.
     func onGameRotation(tMs: Int64, r: [Float]) {
+        guard r.count >= 9 else { return }   // 9칸이 아니면 그 샘플만 버린다(읽다 앱이 멈추지 않게)
         for i in 0..<9 { gameR[i] = r[i] }
         hasGameR = true
         gyroHeadingDeg = Double(PdrMath.headingFromRotationMatrix(gameR))
@@ -263,6 +264,7 @@ final class CoreMotionPdrTracker: MotionSource {
 
     /// 자북 기준 회전 한 샘플. `accuracyDeg` = 방향 정확도(°), 모르면 NaN.
     func onMagRotation(tMs: Int64, r: [Float], accuracyDeg: Double) {
+        guard r.count >= 9 else { return }   // 9칸이 아니면 그 샘플만 버린다
         for i in 0..<9 { magR[i] = r[i] }
         hasMagR = true
         let mag = Double(PdrMath.headingFromRotationMatrix(magR))
