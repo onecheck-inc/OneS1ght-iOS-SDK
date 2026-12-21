@@ -171,7 +171,10 @@ final class BlePositionTracker {
             if w.lastSeenMs > 0 && nowMs - w.lastSeenMs >= BlePositionTracker.strongMissingMs { missing.append(a.index) }
         }
         if settings.excludePersistentOutliers { countOutliers(bleValues) }
-        let ble = JavaHashMapOrder.iterationOrder(intKeysInsertedInOrder: bleKeys).map { (anchor: $0, dbm: bleValues[$0]!) }
+        // iterationOrder 는 bleKeys 를 다시 놓을 뿐이라 값은 늘 있다 — 그래도 강제로 꺼내지 않는다.
+        let ble = JavaHashMapOrder.iterationOrder(intKeysInsertedInOrder: bleKeys).compactMap { k in
+            bleValues[k].map { (anchor: k, dbm: $0) }
+        }
         let obs = Observation(ble: ble, missingStrongBle: missing, bleSpread: spread)
 
         // 도면 기준 방향을 아직 모르면(나침반으로 못 맞췄다) 걸음과 세기 변화로 찾는다.

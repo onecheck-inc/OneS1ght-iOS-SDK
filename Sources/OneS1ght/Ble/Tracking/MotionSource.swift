@@ -53,7 +53,14 @@ protocol MotionSource: AnyObject {
 /// 센서 시각 × 1000 을 그대로 이 시계의 ms 로 쓴다. 측위는 앞 화면에서만 돌아 잠자기 구간은 상관없다.
 enum BleClock {
     static func nowMs() -> Int64 { ms(fromUptime: ProcessInfo.processInfo.systemUptime) }
-    static func ms(fromUptime seconds: TimeInterval) -> Int64 { Int64((seconds * 1000).rounded()) }
+    /// 센서가 숫자가 아닌 시각(NaN·무한)이나 Int64 밖의 값을 줘도 앱을 멈추지 않는다 — 0 또는 끝값으로 접는다.
+    static func ms(fromUptime seconds: TimeInterval) -> Int64 {
+        let ms = (seconds * 1000).rounded()
+        guard ms.isFinite else { return 0 }
+        if ms >= 9_223_372_036_854_775_807.0 { return Int64.max }   // 2^63 — Int64 로 못 바꾼다
+        if ms <= -9_223_372_036_854_775_808.0 { return Int64.min }
+        return Int64(ms)
+    }
 }
 
 /// 움직임 판정 시각 — Android `GyroPdrTracker.STATIONARY_AFTER_MS`(= `StepDetector.WALK_HOLD_MS`).

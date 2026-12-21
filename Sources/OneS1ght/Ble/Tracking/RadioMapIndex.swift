@@ -174,6 +174,12 @@ final class RadioMapIndex {
         blockedCells.first { xM >= $0.x0 && xM <= $0.x1 && yM >= $0.y0 && yM <= $0.y1 }
     }
 
+    /// 칸 번호와 수집 회차(1~4) — 칸·회차별 방향을 모을 때의 키.
+    private struct CellRound: Hashable {
+        let gridNo: Int
+        let round: Int
+    }
+
     static let coverageRatio = 0.8
     static let minStrictAnchors = 3
     static let bleMinHits = 5
@@ -373,7 +379,8 @@ final class RadioMapIndex {
             let isSparse = ai >= bleMacs.count
             if !r.isValidAnchor { continue }
             if !isSparse && r.hitCount < bleMinHits { continue }
-            let k = idxByGrid[r.gridNo]! * a + ai
+            guard let ci = idxByGrid[r.gridNo] else { continue }   // usable 은 수집 칸의 줄뿐이다 — 늘 있다
+            let k = ci * a + ai
             sums[r.scanRound - 1][k] += cleanRssi(r.rssi, r.hitCount, r.rssiMax, r.rssiMin)
             cnts[r.scanRound - 1][k] += 1
         }
@@ -594,15 +601,15 @@ final class RadioMapIndex {
             )
         }
 
-        var anglesByCellRound: [Int64: [Double]] = [:]
+        // 칸 번호 × 10 + 수집 회차로 키를 만들면 서버가 준 칸 번호가 아주 클 때 정수가 넘쳐 앱이 멈춘다 — 둘을 묶은 키로 찾는다.
+        var anglesByCellRound: [CellRound: [Double]] = [:]
         for r in usable {
-            let key = Int64(r.gridNo) * 10 + Int64(r.scanRound)
-            anglesByCellRound[key, default: []].append(r.imuAngle)
+            anglesByCellRound[CellRound(gridNo: r.gridNo, round: r.scanRound), default: []].append(r.imuAngle)
         }
         var roundMedians = [Double](repeating: .nan, count: 4)
         for rd in 1...4 {
             let perCell: [Double] = cells.compactMap { c in
-                anglesByCellRound[Int64(c.gridNo) * 10 + Int64(rd)].map { circularMeanDeg($0) }
+                anglesByCellRound[CellRound(gridNo: c.gridNo, round: rd)].map { circularMeanDeg($0) }
             }
             if !perCell.isEmpty { roundMedians[rd - 1] = circularMedianDeg(perCell) }
         }

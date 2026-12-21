@@ -47,17 +47,27 @@ final class BleRadioMap {
 
     private static let statusBlocked = "BLOCKED"
     private static let minGridSizeM = 0.1
+    /// 칸 한 변이 이보다 큰 지도는 쓰지 않는다 — 반경이 칸 크기에 비례해 커져(CellGraph) 칸 찾기가 끝없이 돈다. 수집 칸은 1 m 안팎이다.
+    private static let maxGridSizeM = 10.0
+    /// 칸 좌표(m)가 이 밖이면 서버 값이 잘못된 것이다 — 쓰지 않는다.
+    private static let maxCoordM = 10_000.0
+    /// 칸(막힌 칸 포함) 한 변이 이보다 길면 잘못된 값이다 — 벽 판정이 칸 넓이만큼 바구니를 만들다 메모리를 다 쓴다(CellGraph).
+    private static let maxCellSideM = 100.0
 
     /// - Parameter anchors: 이 층에 등록된 기기 — 이름을 여기서 가져온다(수집값에는 기기 번호와 주소만 온다).
     static func from(_ res: ResRadioMap, anchors: [BleAnchor]) -> Outcome {
         if !res.hasMap { return .unusable(reason: "no map") }
         if res.sparse { return .unusable(reason: "sparse map") }
-        guard let gridSizeM = res.gridSizeM, gridSizeM > minGridSizeM else { return .unusable(reason: "grid size") }
+        guard let gridSizeM = res.gridSizeM, gridSizeM > minGridSizeM, gridSizeM <= maxGridSizeM else {
+            return .unusable(reason: "grid size")
+        }
 
         var collected: [MapCell] = []
         var blocked: [MapCell] = []
         var uncollected = 0
         for c in res.cells {
+            // 터무니없는 칸 좌표(숫자 아님·너무 멀다·너무 크다)는 앱을 멈추게 할 수 있다 — 그 층은 층만 알린다.
+            guard isSane(c) else { return .unusable(reason: "cell bounds") }
             let cell = MapCell(index: 0, gridNo: c.gridNo, gridX: c.gridX, gridY: c.gridY,
                                x0: c.x0, x1: c.x1, y0: c.y0, y1: c.y1, cx: c.cx, cy: c.cy)
             if c.status == statusBlocked {
@@ -78,16 +88,19 @@ final class BleRadioMap {
         var byAnchor: [Int64: RadioMapDevice] = [:]
         for d in res.devices {
             if KChar.isBlank(d.mac) { continue }
-            let kept = byAnchor[d.anchorId]
-            if kept == nil { anchorOrder.append(d.anchorId) }
-            if kept == nil || d.rssi.count > kept!.rssi.count { byAnchor[d.anchorId] = d }
+            if let kept = byAnchor[d.anchorId] {
+                if d.rssi.count > kept.rssi.count { byAnchor[d.anchorId] = d }
+            } else {
+                anchorOrder.append(d.anchorId)
+                byAnchor[d.anchorId] = d
+            }
         }
         var names: [Int64: String] = [:]
         for a in anchors { names[a.id] = a.name }
         var rows: [RadioScanRow] = []
         rows.reserveCapacity(byAnchor.values.reduce(0) { $0 + $1.rssi.count })
         for anchorId in anchorOrder {
-            let d = byAnchor[anchorId]!
+            guard let d = byAnchor[anchorId] else { continue }   // anchorOrder 는 byAnchor 의 키뿐이다 — 늘 있다
             let name = names[anchorId] ?? ""
             let count = Swift.min(d.gridNo.count, d.round.count, d.rssi.count, d.hitCount.count)
             for i in 0..<count {
@@ -127,9 +140,15 @@ final class BleRadioMap {
 
         var indexByAnchorId: [Int64: Int] = [:]
         for anchorId in anchorOrder {
-            if let i = index.anchorIndexByMac[byAnchor[anchorId]!.mac.uppercased()] { indexByAnchorId[anchorId] = i }
+            if let d = byAnchor[anchorId], let i = index.anchorIndexByMac[d.mac.uppercased()] { indexByAnchorId[anchorId] = i }
         }
         return .ready(BleRadioMap(index: index, offsetX: res.offsetX, offsetY: res.offsetY,
                                   compassDeg: res.mapNorthCompassDeg, indexByAnchorId: indexByAnchorId))
+    }
+    /// 칸 좌표가 쓸 만한가 — 모두 숫자이고 [maxCoordM] 안이며, 칸 한 변이 [maxCellSideM] 이하.
+    private static func isSane(_ c: RadioMapCell) -> Bool {
+        let values: [Double] = [c.x0, c.x1, c.y0, c.y1, c.cx, c.cy]
+        for v in values where !(v.isFinite && abs(v) <= maxCoordM) { return false }
+        return abs(c.x1 - c.x0) <= maxCellSideM && abs(c.y1 - c.y0) <= maxCellSideM
     }
 }

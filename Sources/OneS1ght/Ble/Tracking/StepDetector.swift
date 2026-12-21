@@ -425,17 +425,17 @@ final class StepDetector {
             let seq = Array(candidates.suffix(k))
             var gaps: [Int64] = []
             for i in 0..<(seq.count - 1) { gaps.append(seq[i + 1].timeMs - seq[i].timeMs) }
-            let gapMax = gaps.max()!
-            let gapMin = gaps.min()!
+            // k ≥ 2 라 gaps 는 늘 하나 이상이다 — 그래도 강제로 꺼내지 않는다.
+            guard let gapMax = gaps.max(), let gapMin = gaps.min() else { return [] }
             let longest = Double(gapMax)
             let singleRhythmOk = Double(gapMax - gapMin) <= Self.weakChainRhythmTol * longest
             var strideRhythmOk = false
             if !singleRhythmOk && entryStrideRhythmTol > 0.0 && gaps.count >= 3 {
                 var strides: [Int64] = []
                 for i in 0..<(gaps.count - 1) { strides.append(gaps[i] + gaps[i + 1]) }
-                let strideMax = strides.max()!
-                let strideMin = strides.min()!
-                strideRhythmOk = Double(strideMax - strideMin) <= entryStrideRhythmTol * Double(strideMax)
+                if let strideMax = strides.max(), let strideMin = strides.min() {
+                    strideRhythmOk = Double(strideMax - strideMin) <= entryStrideRhythmTol * Double(strideMax)
+                }
             }
             if gaps.allSatisfy({ $0 >= entryMinIntervalMs && $0 <= chainMaxMs }) && (singleRhythmOk || strideRhythmOk) {
                 let accepted = entryAcceptBuffered ? candidates : seq
