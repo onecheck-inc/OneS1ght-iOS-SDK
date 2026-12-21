@@ -194,6 +194,11 @@ final class RadioMapIndex {
     static let pathLossMinN = 0.8
     static let pathLossMaxN = 3.5
 
+    /// 기기 자리 맞추기(경로 손실 회귀)에서 기기마다 자리로 따져 볼 칸 수 — 그 기기가 세게 들린 칸부터.
+    /// 예전엔 모든 칸을 자리로 놓고 칸마다 모든 칸으로 회귀해 칸 수의 제곱만큼 걸렸다(2,000칸이면 기기마다 400만 번).
+    /// 칸이 이 수 이하인 지도는 예전처럼 모든 칸을 본다 — 결과가 비트까지 같다.
+    static let anchorFitCandidates = 64
+
     static func cleanRssi(_ rssi: Int, _ hitCount: Int, _ rssiMax: Int, _ rssiMin: Int) -> Double {
         if hitCount >= 4 {
             return (Double(rssi) * Double(hitCount) - Double(rssiMax) - Double(rssiMin)) / (Double(hitCount) - 2.0)
@@ -258,6 +263,30 @@ final class RadioMapIndex {
         }
         let den = sqrt(da * db)
         return den <= 0.0 ? 0.0 : num / den
+    }
+
+    /// 기기 [ai] 의 자리로 따져 볼 칸(칸 번호 오름차순).
+    ///
+    /// · 칸이 [anchorFitCandidates] 개 이하 — 모든 칸. 예전 규칙 그대로다.
+    /// · 더 많으면 — 그 기기의 수집값(omniRaw)이 센 순서로 위 [anchorFitCandidates] 칸. 수집값이 없는 칸(NaN)은 빼고, 같은 값이면
+    ///   칸 번호가 작은 것이 먼저다. 고른 칸은 **칸 번호 순서로 다시 놓는다** — 같은 R² 일 때 어느 칸을 고르는지(먼저 본 칸)가
+    ///   예전 규칙(칸 번호 순서로 돌며 `>` 일 때만 바꾼다)과 같게.
+    ///   표와 크기가 맞지 않으면(일어나지 않아야 한다) 빈 목록 — 그 기기의 자리 맞추기만 건너뛴다(앱을 멈추지 않는다).
+    static func anchorFitCandidateCells(_ omniRaw: [Float], anchor ai: Int, anchorCount a: Int, cellCount n: Int) -> [Int] {
+        let (need, overflow) = n.multipliedReportingOverflow(by: a)
+        guard n >= 0, a > 0, ai >= 0, ai < a, !overflow, omniRaw.count >= need else { return [] }
+        if n <= anchorFitCandidates { return Array(0..<n) }
+        var heard: [Int] = []
+        heard.reserveCapacity(n)
+        for ci in 0..<n where !omniRaw[ci * a + ai].isNaN { heard.append(ci) }
+        heard.sort { (x: Int, y: Int) -> Bool in
+            let vx: Float = omniRaw[x * a + ai]
+            let vy: Float = omniRaw[y * a + ai]
+            if vx != vy { return vx > vy }
+            return x < y
+        }
+        let top: [Int] = Array(heard.prefix(anchorFitCandidates))
+        return top.sorted()
     }
 
     static func build(
@@ -455,7 +484,7 @@ final class RadioMapIndex {
                 var bestR0 = 0.0
                 var bestN = 0.0
                 var bestCand = -1
-                for cand in 0..<n {
+                for cand in anchorFitCandidateCells(omniRaw, anchor: ai, anchorCount: a, cellCount: n) {
                     let ax = cells[cand].cx
                     let ay = cells[cand].cy
                     var xSum = 0.0

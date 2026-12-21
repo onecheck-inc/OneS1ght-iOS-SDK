@@ -132,3 +132,46 @@ final class BleRadioMapTests: XCTestCase {
         XCTAssertNotEqual(plain, trimmed)
     }
 }
+
+// MARK: - 기기 자리 맞추기 후보 칸 (큰 지도에서 칸 수 제곱이 되지 않게)
+
+final class RadioMapIndexAnchorFitTests: XCTestCase {
+
+    /// 칸이 64 이하인 지도는 예전처럼 모든 칸을 자리로 본다 — 수집값이 없는 칸(NaN)도.
+    func testSmallMap_looksAtEveryCell() {
+        let n = RadioMapIndex.anchorFitCandidates
+        var raw = [Float](repeating: -60, count: n * 2)
+        raw[5 * 2 + 1] = .nan
+        XCTAssertEqual(RadioMapIndex.anchorFitCandidateCells(raw, anchor: 1, anchorCount: 2, cellCount: n), Array(0..<n))
+    }
+
+    /// 더 큰 지도 — 그 기기가 센 칸 위 64개만, NaN 은 빼고 같은 세기면 칸 번호가 작은 것 먼저, 고른 뒤 칸 번호 순서로.
+    func testBigMap_strongestSixtyFourHeardCells_inCellOrder() {
+        let n = 100
+        var raw = [Float](repeating: .nan, count: n * 2)
+        for ci in 0..<n {
+            raw[ci * 2] = -40                          // 다른 기기(0번) — 섞이지 않아야 한다
+            raw[ci * 2 + 1] = -Float(ci % 50)          // 칸 k 와 k+50 이 같은 세기
+        }
+        raw[0 * 2 + 1] = .nan                          // 가장 센 자리의 한 칸은 수집값이 없다
+
+        let got = RadioMapIndex.anchorFitCandidateCells(raw, anchor: 1, anchorCount: 2, cellCount: n)
+
+        var want = [50, 32]                            // 0 dB 은 50번만 · 32 dB 은 둘 중 작은 번호(32)만 들어간다
+        for k in 1...31 { want += [k, k + 50] }
+        XCTAssertEqual(got, want.sorted())
+        XCTAssertEqual(got.count, RadioMapIndex.anchorFitCandidates)
+    }
+}
+
+extension RadioMapIndexAnchorFitTests {
+    /// 표와 크기가 맞지 않는 값이 와도 앱을 멈추지 않는다 — 그 기기의 자리 맞추기만 건너뛴다.
+    func testMismatchedSizes_returnNoCandidates_withoutCrashing() {
+        let raw = [Float](repeating: -60, count: 10)
+        XCTAssertEqual(RadioMapIndex.anchorFitCandidateCells(raw, anchor: 0, anchorCount: 1, cellCount: 200), [])
+        XCTAssertEqual(RadioMapIndex.anchorFitCandidateCells(raw, anchor: 2, anchorCount: 2, cellCount: 5), [])
+        XCTAssertEqual(RadioMapIndex.anchorFitCandidateCells(raw, anchor: 0, anchorCount: 0, cellCount: 5), [])
+        XCTAssertEqual(RadioMapIndex.anchorFitCandidateCells(raw, anchor: 0, anchorCount: 1, cellCount: -1), [])
+        XCTAssertEqual(RadioMapIndex.anchorFitCandidateCells(raw, anchor: 0, anchorCount: 2, cellCount: Int.max), [])
+    }
+}
