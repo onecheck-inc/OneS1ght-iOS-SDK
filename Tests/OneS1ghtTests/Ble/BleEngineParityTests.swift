@@ -117,10 +117,23 @@ final class BleEngineParityTests: XCTestCase {
             let y: Double
         }
 
-        static let devs: [Dev] = (0..<20).map { k in
-            Dev(id: 100 + Int64(k), mac: "02:00:00:00:01:" + String(format: "%02X", k),
-                x: ox + Double((k * 7) % cols) * g + 0.3, y: oy + Double((k * 5) % rows) * g + 0.2)
-        } + [Dev(id: 120, mac: "02:00:00:00:01:14", x: ox + 0.3 + 0.1, y: oy + 0.2)]
+        // ⚠️ 한 식으로 쓰면 CI(macos-26) 컴파일러가 타입을 제때 못 정한다("unable to type-check … in reasonable time").
+        //    값 계산 순서(왼쪽부터 더하기)는 그대로 — JVM 골든 값과 같은 비트가 나와야 한다.
+        static let devs: [Dev] = {
+            var out: [Dev] = []
+            for k in 0..<20 {
+                let col: Double = Double((k * 7) % cols)
+                let row: Double = Double((k * 5) % rows)
+                let x: Double = ox + col * g + 0.3
+                let y: Double = oy + row * g + 0.2
+                let mac: String = "02:00:00:00:01:" + String(format: "%02X", k)
+                out.append(Dev(id: 100 + Int64(k), mac: mac, x: x, y: y))
+            }
+            let lastX: Double = ox + 0.3 + 0.1
+            let lastY: Double = oy + 0.2
+            out.append(Dev(id: 120, mac: "02:00:00:00:01:14", x: lastX, y: lastY))
+            return out
+        }()
 
         static func model(_ d: Dev, _ x: Double, _ y: Double, _ headingDeg: Double) -> Double {
             let dist = hypot(x - d.x, y - d.y).kCoerceAtLeast(0.5)
