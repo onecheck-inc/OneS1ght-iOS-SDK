@@ -14,8 +14,9 @@ SDK 에 대해
 
 | 항목 | 요구사항 |
 |---|---|
-| 측위 동작 | **iOS 27.0+** · **iPhone 12 이상** (UWB 칩) |
-| 패키지 추가 | iOS 18.0+ — 미지원 기기에서도 앱은 정상 동작하고 SDK만 비활성 |
+| UWB 측위 | **iOS 27.0+** · **iPhone 12 이상** (UWB 칩) |
+| BLE 측위 | UWB 를 쓸 수 없는 기기(iOS 18.0+) · 콘솔에 BLE 기기 등록 — [BLE 측위](#ble-측위) |
+| 패키지 추가 | iOS 18.0+ — 미지원 기기에서도 앱은 정상 동작하고, 측위는 BLE 로 하거나(콘솔에 BLE 기기가 있을 때) SDK만 비활성 |
 | 빌드 환경 | Xcode 27+ |
 
 SDK가 실제로 동작하려면 키와 공간 설정이 먼저 준비되어야 합니다.
@@ -24,7 +25,8 @@ SDK가 실제로 동작하려면 키와 공간 설정이 먼저 준비되어야 
 |---|---|
 | SDK 키 (`ock_sdk_…`) | OneS1ght 콘솔 → **모바일 SDK** |
 | 건물·층·로케이터 설치 | 통합관리자 (설치 시 함께 진행) |
-| 구역(Zone) | OneS1ght 콘솔 → **공간 관리** |
+| 구역(Zone) | OneS1ght 콘솔 → **스페이스 스튜디오** |
+| BLE 기기 · 전파지도 (BLE 측위) | OneS1ght 콘솔 → **스페이스 스튜디오** → **BLE** 탭 |
 
 ---
 
@@ -136,15 +138,18 @@ try await OneS1ght.initialize(sdkKey: "ock_sdk_…")
 
 ```swift
 switch OneS1ght.deviceAvailability {
-case .available:          break
-case .osVersionTooLow:    showNotice("iOS 27 이상에서 사용할 수 있습니다")
-case .deviceNotSupported: showNotice("iPhone 12 이상에서 사용할 수 있습니다")
+case .available:          break   // UWB 측위
+case .osVersionTooLow,
+     .deviceNotSupported: break   // BLE 측위 — Bluetooth 권한은 begin() 때 iOS 가 묻습니다(Step 6 「BLE 측위」)
 @unknown default:         break
 }
 ```
 
 throw 하지 않고 `initialize` 전에도 호출할 수 있어, 네트워크를 타기 전에 안내 UI를
 분기할 수 있습니다.
+
+⚠️ **UWB 측위 기준의 답입니다.** `.available` 이 아니어도 콘솔에 BLE 기기가 등록돼 있으면 `begin()` 은
+BLE 로 측위합니다 — 이 값으로 측위 화면을 막지 마세요.
 
 ---
 
@@ -169,7 +174,7 @@ Step 1 의 「iOS 27.2 이상」 절을 보세요. 앱은 Step 1 의 Info.plist 
 switch await OneS1ght.requestPermission() {
 case .authorized:  break
 case .denied:      showSettingsGuide()      // 재요청 불가 — 설정 앱으로 안내
-case .unsupported: showUnsupportedNotice()
+case .unsupported: break                    // UWB 를 쓸 수 없는 기기 — BLE 측위(Step 6 「BLE 측위」)
 @unknown default:  break
 }
 ```
@@ -358,6 +363,30 @@ session.onConfigChanged = { change in
 좌표 240건 전송 → 서버 accepted 240
 ```
 
+### BLE 측위
+
+UWB 를 쓸 수 없는 기기(iOS 27 미만 또는 UWB 미지원)에서 `begin()` 은 콘솔(**스페이스 스튜디오** → **BLE** 탭)에
+등록된 BLE 기기로 측위합니다. 쓸 수 있는 등록 기기가 없으면 예전과 같이 `SdkError.osVersionTooLow`(`E2001`) ·
+`SdkError.deviceNotSupported`(`E2002`)를 던집니다. UWB 를 쓸 수 있는 기기는 BLE 기기가 등록돼 있어도 UWB 로 측위합니다.
+
+| 항목 | BLE 측위 |
+|---|---|
+| 층 | 층마다 지정한 마스터 기기를 기준으로 층을 찾아 `onFloorDetected` 로 알림. 등록 기기가 20초 동안 안 들리면 `nil` |
+| 좌표 | 그 층의 전파지도와 폰의 움직임 센서로 계산해 `onPosition` 으로 — UWB 와 같은 층 로컬 미터, `z` 는 0, 서 있는 동안에도 같은 좌표가 이어서 옴 |
+| 전파지도가 없는 층 | 층만 알리고 좌표는 없음(`E3010`) |
+| 구역 이벤트 | 나오지 않음(`onZoneEnter` · `onZoneExit` · `onZoneDwell` · `onTriggers`) |
+| `pause()` | 좌표만 멈춤 — `resume()` 이 바로 이어짐 |
+| 백그라운드 | 측위 정지, 포그라운드로 오면 다시 시작(UWB 와 같음) |
+| 콘솔 변경 | BLE 기기 · 마스터 · 전파지도를 바꾸면 앱을 다시 켜지 않아도 반영 |
+
+BLE 측위는 Bluetooth 권한만 씁니다(위치 · Nearby Interaction 권한은 묻지 않음). 권한 창은 `begin()` 이 BLE 스캔을
+시작할 때 iOS 가 띄웁니다. 이 기기에서 `requestPermission()` 은 팝업 없이 `.unsupported` 이고 `deviceAvailability` 도
+UWB 기준의 답이므로, 두 값으로 측위 화면을 막지 마세요. Info.plist 에 `NSBluetoothAlwaysUsageDescription` 이 없으면
+SDK 는 스캔을 시작하지 않고 `E2003`(문맥 `reason=info_plist_missing`)을 남깁니다 — 앱은 종료되지 않습니다.
+
+`begin()` 은 돌아온 뒤 BLE 스캔을 시작하지 못하면 세션을 닫습니다 — `onStopped(.engineFailed)` 가 오고 Bluetooth 권한
+거부 · Info.plist 키 없음 `E2003` · Bluetooth 꺼짐 `E2004` 가 남습니다. 원인을 풀고 `begin()` 을 다시 부르세요.
+
 ---
 
 ## 주요 API
@@ -435,7 +464,7 @@ UI 가 있다면 유예를 그보다 길게 두세요.
 | 백그라운드 전환 | 측위 정지 + 잔여 전송 |
 | `end()` | 잔여 전송 |
 
-⚠️ iOS의 UWB는 **포그라운드 전용**입니다. 백그라운드에서는 측위가 멈추고 복귀 시
+⚠️ iOS의 UWB · BLE 측위는 **포그라운드 전용**입니다. 백그라운드에서는 측위가 멈추고 복귀 시
 재개됩니다 — 플랫폼 제약이라 우회할 수 없습니다.
 
 ⚠️ 버퍼는 인메모리입니다. 앱이 강제 종료되면 미전송 좌표는 유실됩니다.
@@ -452,7 +481,8 @@ UI 가 있다면 유예를 그보다 길게 두세요.
 | 공간 목록이 비고 `floor()` 가 `notInitialized` | `E1007` | 콘솔의 측위 키 설정, `/config` 도달 여부 |
 | 존 이벤트가 안 뜬다 | `E3004` · `E3009` | 콘솔에 존이 있는지, 존 이름이 엔진 영역과 같은지 |
 | 데이터가 엉뚱한 층에 쌓인다 | `E3008` | 엔진 층과 콘솔 층이 다름 |
-| 특정 기기에서만 안 된다 | `E2001` · `E2002` | iOS 27 / iPhone 12 이상인지 |
+| 특정 기기에서만 안 된다 | `E2001` · `E2002` | iOS 27 / iPhone 12 이상인지, 아니면 콘솔에 BLE 기기가 등록돼 있는지 |
+| BLE 측위에서 층만 나오고 좌표가 없다 | `E3010` | 그 층의 전파지도(콘솔 스페이스 스튜디오 → BLE 탭) |
 | `begin()` 직후 측위가 닫힌다 | `E2003` · `E2004` | 위치·Bluetooth 권한, Bluetooth 켜짐, Info.plist 키 |
 | 연동 직후 401 | `E1002` | 키 상태·환경(production/development) |
 | 콘솔에 데이터가 안 보인다 | `E5001` · `E5006` | 네트워크 → 배치 주기 |
@@ -476,6 +506,8 @@ UI 가 있다면 유예를 그보다 길게 두세요.
 | `E3007` | 층 미탐지 (BLE) — iOS 27.2 이상이면 위치 '항상' 확인 |
 | `E3008` | 엔진 층과 콘솔 층 불일치 |
 | `E3009` | 엔진 영역 이름에 맞는 콘솔 존 없음 |
+| `E3010` | 층에 BLE 전파지도가 없거나 쓸 수 없음 — 층만 알림(문맥 `reason`) |
+| `E3011` | BLE 기기 확인 실패 — 같은 디바이스 이름을 여러 기기가 광고(문맥 `ids=<n>`)하거나 신호가 전파지도와 계속 어긋남(문맥 `reason=outlier`). 그 기기는 세션 동안 쓰지 않음(어긋난 기기는 좌표 계산에서만 뺌) |
 | `E4001` | UWB 세션 실패 / 엔진 정지 |
 | `E4002` | 좌표 미산출 |
 | `E4003` | 로케이터 일부 미수신 — **WARN, 측위는 계속됩니다** |

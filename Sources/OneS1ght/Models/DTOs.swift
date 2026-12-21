@@ -47,11 +47,32 @@ struct ReqZoneEvent: Codable {
     let platform_name: String
 }
 
+/// 좌표를 어느 신호로 잡았나 — /positioning/logs 점마다 `signal`. 콘솔과 맞춘 값은 이 둘뿐이다(다른 값은 422).
+/// BLE 만으로 잡은 좌표를 UWB 좌표와 갈라 두어야 나중에 Vision 좌표와 합칠 때 신호별로 다룬다(2026-12-20).
+enum PositioningSignal: String, Codable {
+    case uwb
+    case ble
+}
+
 /// /positioning/logs 의 points[] 요소
 struct PositionPoint: Codable {
     let floor_id: String
     let coordinates: Coordinates
     let captured_at: String          // 점마다 필수 (동선 순서·속도 복원)
+    /// 봉투가 아니라 점마다 — 버퍼에 남은 앞 세션 점이 다음 봉투로 가도 제 신호를 지닌다.
+    /// 서버는 없으면 "uwb" 로 보지만, 늘 싣는다.
+    let signal: PositioningSignal
+}
+
+extension PositionPoint {
+    /// 필드가 없던 때의 점(옛 SDK·저장해 둔 점)은 UWB 로 읽는다 — 서버와 같은 규칙.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        floor_id = try c.decode(String.self, forKey: .floor_id)
+        coordinates = try c.decode(Coordinates.self, forKey: .coordinates)
+        captured_at = try c.decode(String.self, forKey: .captured_at)
+        signal = try c.decodeIfPresent(PositioningSignal.self, forKey: .signal) ?? .uwb
+    }
 }
 
 /// POST /positioning/logs — 좌표 벌크 (봉투 1회 + points[] 반복, 요청당 ≤500)

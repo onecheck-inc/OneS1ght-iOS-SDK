@@ -16,8 +16,9 @@ About the SDK
 
 | Item | Requirement |
 |---|---|
-| Positioning | **iOS 27.0+** · **iPhone 12 or later** (UWB chip) |
-| Package | iOS 18.0+ — the app runs normally on unsupported devices, only the SDK stays inactive |
+| UWB positioning | **iOS 27.0+** · **iPhone 12 or later** (UWB chip) |
+| BLE positioning | Devices that cannot use UWB (iOS 18.0+) · BLE devices registered in the console — see [BLE positioning](#ble-positioning) |
+| Package | iOS 18.0+ — the app runs normally on unsupported devices; positioning runs over BLE (when BLE devices are registered in the console) or only the SDK stays inactive |
 | Build | Xcode 27+ |
 
 You also need keys and a configured space before the SDK does anything useful:
@@ -26,7 +27,8 @@ You also need keys and a configured space before the SDK does anything useful:
 |---|---|
 | SDK key (`ock_sdk_…`) | OneS1ght Console → **Mobile SDK** |
 | Building · floor · locator setup | Your platform administrator (done at install) |
-| Zones | OneS1ght Console → **Space** |
+| Zones | OneS1ght Console → **Space Studio** |
+| BLE devices · radio map (BLE positioning) | OneS1ght Console → **Space Studio** → **BLE** tab |
 
 ---
 
@@ -143,15 +145,18 @@ step (Step 5) — only your app knows which floor to use.
 
 ```swift
 switch OneS1ght.deviceAvailability {
-case .available:          break
-case .osVersionTooLow:    showNotice("Requires iOS 27 or later")
-case .deviceNotSupported: showNotice("Requires iPhone 12 or later")
+case .available:          break   // UWB positioning
+case .osVersionTooLow,
+     .deviceNotSupported: break   // BLE positioning — iOS asks for Bluetooth at begin() (Step 6 "BLE positioning")
 @unknown default:         break
 }
 ```
 
 This never throws and works before `initialize`, so you can branch your UI before
 touching the network.
+
+⚠️ **This is the answer for UWB positioning.** Even when it is not `.available`, `begin()` positions over BLE
+if BLE devices are registered in the console — do not block your positioning screens on this value.
 
 ---
 
@@ -180,7 +185,7 @@ call `begin()` again.
 switch await OneS1ght.requestPermission() {
 case .authorized:  break
 case .denied:      showSettingsGuide()      // cannot re-prompt — send to Settings
-case .unsupported: showUnsupportedNotice()
+case .unsupported: break                    // device cannot use UWB — BLE positioning (Step 6 "BLE positioning")
 @unknown default:  break
 }
 ```
@@ -376,6 +381,31 @@ bursts (about one second) before refreshing — every zone reload restarts the j
 Sent 240 coordinates → server accepted 240
 ```
 
+### BLE positioning
+
+On devices that cannot use UWB (below iOS 27, or no UWB support), `begin()` positions with the BLE devices registered in
+the console (**Space Studio** → **BLE** tab). If no usable device is registered, it throws `SdkError.osVersionTooLow` (`E2001`) ·
+`SdkError.deviceNotSupported` (`E2002`) as before. Devices that can use UWB position over UWB even when BLE devices are registered.
+
+| Item | BLE positioning |
+|---|---|
+| Floor | Finds the floor by the master device set for each floor and reports it through `onFloorDetected`. `nil` when no registered device is heard for 20 seconds |
+| Coordinates | Computed from the floor's radio map and the phone's motion sensors, delivered through `onPosition` — the same floor-local meters as UWB, `z` is 0, and the same coordinate keeps coming while the user stands still |
+| Floor without a radio map | Floor only, no coordinates (`E3010`) |
+| Zone events | Not delivered (`onZoneEnter` · `onZoneExit` · `onZoneDwell` · `onTriggers`) |
+| `pause()` | Stops coordinates only — `resume()` continues right away |
+| Background | Positioning stops and restarts when the app returns to the foreground (same as UWB) |
+| Console changes | Changes to BLE devices · master · radio map apply without restarting the app |
+
+BLE positioning uses only the Bluetooth permission (location and Nearby Interaction are not requested). iOS shows the
+permission prompt when `begin()` starts the BLE scan. On these devices `requestPermission()` returns `.unsupported` without a
+prompt and `deviceAvailability` answers for UWB, so do not block your positioning screens on either value. If
+`NSBluetoothAlwaysUsageDescription` is missing from Info.plist, the SDK does not start the scan and emits `E2003`
+(context `reason=info_plist_missing`) — the app is not terminated.
+
+If the BLE scan cannot start, the session closes after `begin()` has returned — `onStopped(.engineFailed)` arrives and
+`E2003` (Bluetooth permission denied · Info.plist key missing) · `E2004` (Bluetooth off) is emitted. Fix the cause and call `begin()` again.
+
 ---
 
 ## API Reference
@@ -457,7 +487,7 @@ it a grace period longer than that.
 | Background | stop positioning + flush |
 | `end()` | flush remainder |
 
-⚠️ UWB is **foreground only** on iOS. Positioning stops in the background and resumes
+⚠️ UWB and BLE positioning are **foreground only** on iOS. Positioning stops in the background and resumes
 when you return — this is a platform limit.
 
 ⚠️ The buffer is in memory. Coordinates not yet uploaded are lost if the app is killed.
@@ -474,7 +504,8 @@ Every failure carries a code. Include it when contacting support.
 | Spaces are empty / `floor()` throws `notInitialized` | `E1007` | Positioning key not set in Console, or `/config` unreachable |
 | Zone events never fire | `E3004` · `E3009` | Zones registered in Console? Zone names match the engine's areas? |
 | Data lands on an unknown floor | `E3008` | Engine floor and Console floor differ |
-| Fails on specific devices | `E2001` · `E2002` | iOS 27 / iPhone 12 or later? |
+| Fails on specific devices | `E2001` · `E2002` | iOS 27 / iPhone 12 or later? If not, are BLE devices registered in the console? |
+| BLE positioning reports the floor but no coordinates | `E3010` | The floor's radio map (Console Space Studio → BLE tab) |
 | Positioning closes right after `begin()` | `E2003` · `E2004` | Location / Bluetooth permission, Bluetooth on, Info.plist keys |
 | 401 right after integration | `E1002` | Key status and environment (production/development) |
 | Data missing in Console | `E5001` · `E5006` | Network → batching |
@@ -498,6 +529,8 @@ Every failure carries a code. Include it when contacting support.
 | `E3007` | Floor not detected (BLE) — on iOS 27.2+ check that location is "Always" |
 | `E3008` | Engine floor differs from Console floor |
 | `E3009` | No Console zone matches an engine area name |
+| `E3010` | No usable BLE radio map on the floor — floor only (context `reason`) |
+| `E3011` | BLE device not verified — several devices advertise the same device name (context `ids=<n>`), or its signal keeps disagreeing with the radio map (context `reason=outlier`). That device is not used for the session (a disagreeing device is only left out of coordinate calculation) |
 | `E4001` | UWB session failed / engine stopped |
 | `E4002` | No position fix |
 | `E4003` | Some locators not received — **WARN, positioning continues** |

@@ -19,6 +19,8 @@ final class LiveConfigStream {
 
     /// 콘솔에서 무언가 바뀌었다 / 재동기화가 필요하다.
     var onChange: ((ConfigChange) -> Void)?
+    /// BLE 등록 기기·전파지도가 바뀌었다(`ble.changed`) — SDK 안에서만 쓴다(고객사 onChange 로는 가지 않는다).
+    var onBleChange: ((BleChange) -> Void)?
     /// 내부 활동 로그 — SessionCoordinator 의 onLog 로 이어진다.
     var onLog: ((LogLevel, String) -> Void)?
 
@@ -141,7 +143,7 @@ final class LiveConfigStream {
         }
     }
 
-    /// 프레임 1건 처리 — 갭 판정 후 고객사 통지.
+    /// 프레임 1건 처리 — 갭 판정 후 고객사 통지(BLE 변경은 코디네이터로만).
     private func accept(_ frame: SseFrame) {
         guard let signal = LiveSignal.parse(frame) else { return }
         if let seq = signal.seq {
@@ -152,6 +154,7 @@ final class LiveConfigStream {
             lastSeq = seq
         }
         if let change = signal.change { onChange?(change) }
+        if let ble = signal.ble { onBleChange?(ble) }
     }
 
     /// 갭 판정만 떼어 검증하기 위한 진입점 (테스트 전용 — 운영 경로는 쓰지 않는다).

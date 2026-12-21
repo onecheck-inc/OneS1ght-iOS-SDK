@@ -13,6 +13,8 @@ final class LiveStreamController {
 
     /// 콘솔 변경 — 메인에서 불린다.
     var onChange: ((ConfigChange) -> Void)?
+    /// BLE 등록 기기·전파지도 변경(SDK 내부) — 메인에서 불린다.
+    var onBleChange: ((BleChange) -> Void)?
     /// 스트림 활동 로그 — 메인에서 불린다.
     var onLog: ((LogLevel, String) -> Void)?
 
@@ -66,6 +68,9 @@ final class LiveStreamController {
         }
         s.onChange = { [weak self] change in
             Task { @MainActor [weak self] in self?.onChange?(change) }
+        }
+        s.onBleChange = { [weak self] change in
+            Task { @MainActor [weak self] in self?.onBleChange?(change) }
         }
         s.start(buildingId: floor?.buildingId, floorId: floor?.floorId)
         live = s

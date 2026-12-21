@@ -64,6 +64,9 @@ public final class OneS1ght {
     /// 이 기기에서 측위가 가능한가 + 불가 사유. initialize 전에도 호출 가능 (throw 없음).
     /// OS 버전을 먼저 검사한다 — 구 OS 에선 칩 지원 여부를 물을 API 자체가 없어,
     /// 업데이트로 해결될 수 있는 기기에 deviceNotSupported 를 잘못 알려주지 않기 위함.
+    ///
+    /// ⚠️ **UWB 측위 기준의 답이다.** `.available` 이 아니어도(iOS 27 미만 · UWB 미지원) 콘솔에 등록된 고정 BLE 기기가
+    /// 있으면 `FloorSession.begin()` 은 BLE 로 측위한다 — 이 값만 보고 측위를 막지 말 것(Android 와 같다).
     public static var deviceAvailability: DeviceAvailability {
         #if os(iOS)
         guard #available(iOS 27.0, *) else { return .osVersionTooLow }
@@ -109,6 +112,9 @@ public final class OneS1ght {
     ///   (30초 안에 응답이 없으면 보수적으로 `.denied`)
     ///
     /// 위치 권한은 여기서 묻지 않는다 — `begin()` 이 측위를 켤 때 SDK 가 직접 요청한다.
+    ///
+    /// UWB 를 못 쓰는 폰(`.unsupported`)도 콘솔에 등록된 고정 BLE 기기가 있으면 `begin()` 이 BLE 로 측위한다.
+    /// 그때 필요한 Bluetooth 권한 창은 `begin()` 이 스캔을 걸 때 iOS 가 띄운다(`NSBluetoothAlwaysUsageDescription`).
     public static func requestPermission() async -> PermissionStatus {
         #if os(iOS)
         guard deviceAvailability == .available else { return .unsupported }

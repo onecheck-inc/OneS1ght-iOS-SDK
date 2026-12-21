@@ -133,6 +133,27 @@ public final class ApiClient {
         try await post("/logs", body: req)
     }
 
+    // MARK: - BLE (UWB 를 못 쓰는 폰)
+
+    /// ⑩ GET /positioning/ble-anchors — 이 키의 고객사가 등록한 고정 BLE 기기 목록(건물·층별). 초기화 때 한 번 받는다.
+    /// 이 경로가 없는 옛 서버는 404(`ApiError.notFound`)다.
+    func bleAnchors() async throws -> ResBleAnchors {
+        try await get("/positioning/ble-anchors")
+    }
+
+    /// ⑪ GET /positioning/buildings/{buildingId}/floor/{floorId}/radio-map — 한 층의 BLE 전파지도. 층을 잡은 뒤 한 번 받는다.
+    /// 전파지도가 없는 층은 200 에 `has_map=false` 로 온다. 옛 서버·이 키가 볼 수 없는 층은 404 다.
+    func radioMap(buildingId: String, floorId: String) async throws -> ResRadioMap {
+        try await get("/positioning/buildings/\(Self.segment(buildingId))/floor/\(Self.segment(floorId))/radio-map")
+    }
+
+    /// 경로 한 칸 — `/`·`?`·`#` 같은 글자가 경로를 깨지 않게 퍼센트 인코딩한다.
+    static func segment(_ s: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
     // MARK: - 내부 공통
 
     private func get<R: Decodable>(_ path: String) async throws -> R {
