@@ -82,16 +82,21 @@ public final class FloorSession {
     ///   BLE 스캔으로 층을 찾아 `onFloorDetected` 로 알리고, 그 층에 BLE 전파지도가 있으면 좌표도 낸다(없으면 층만).
     ///   이 경우 구역 이벤트는 아직 나오지 않는다. 등록 기기 목록은 begin 마다 새로 받고, 측위 중에 콘솔에서 바꾸면
     ///   앱을 다시 켜지 않아도 반영된다. Android `FloorSession.begin()` 과 같은 규칙이다.
-    /// - UWB 를 못 쓰고 등록된 BLE 기기도 없으면 전과 같은 오류다 — iOS 27 미만 → `.osVersionTooLow` ·
-    ///   UWB 미지원 → `.deviceNotSupported`.
+    /// - UWB 를 못 쓰고 쓸 수 있는 등록 BLE 기기(MAC 이 있는 기기)도 없으면 전과 같은 오류다 — iOS 27 미만 →
+    ///   `.osVersionTooLow` · UWB 미지원 → `.deviceNotSupported`.
     /// - throws: .notInitialized / .notIdentified / .deviceNotSupported / .osVersionTooLow
     public func begin() async throws {
         if let blocked = Self.uwbBlockReason() {
             // UWB 를 못 쓰는 기기 — 등록된 고정 BLE 기기가 있을 때만 BLE 로 간다. 없으면 전과 같은 오류다.
             guard let coordinator else { throw blocked }
+            // 초기화가 덜 끝났으면(initialize 때 서버가 잠깐 안 됐다) UWB 갈래(begin(provider:))와 같은 순단 회복을 먼저 한다.
+            // 못 하면 그 오류를 그대로 던진다(UWB 갈래와 같다). 예전엔 덜 끝난 채 목록을 안 받고 판단해 기기 오류를 던졌다.
+            if !coordinator.isPrepared { try await coordinator.prepare() }
             // 켤 때마다 새로 받는다 — 앱을 켜 둔 채(측위는 안 하는 동안) 콘솔에서 바꾼 것도 반영한다. 못 받으면 받아 둔 목록이다.
-            if coordinator.isPrepared { await coordinator.refreshBleAnchors() }
-            guard let floors = coordinator.bleAnchorFloors, !floors.isEmpty else { throw blocked }
+            // 옛 서버(404)로 적어 둔 것도 begin 때는 다시 묻는다(그새 서버가 올라왔을 수 있다).
+            await coordinator.refreshBleAnchorsForBegin()
+            // provider 와 같은 거르기로 본다 — 목록이 비지 않아도 쓸 수 있는 기기가 없으면 provider 가 켜자마자 닫는다.
+            guard let floors = coordinator.bleAnchorFloors, BleFloorProvider.hasUsableAnchors(floors) else { throw blocked }
             let ble = bleProvider ?? Self.bleProviderFactory()
             bleProvider = ble
             try await begin(provider: ble)

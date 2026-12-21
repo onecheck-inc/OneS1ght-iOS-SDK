@@ -613,9 +613,16 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
         log(.warn, SdkLocalized.format("ble.anchorsWithoutMac", count))
     }
 
+    /// 이 등록 목록으로 BLE 측위를 켤 수 있는가 — [usable] 로 거른 층이 하나라도 있다. begin() 이 provider 를 고르기 전에
+    /// 본다(provider 와 같은 거르기 — 따로 두면 begin 은 BLE 로 갔는데 provider 는 켜자마자 닫는 일이 생긴다).
+    static func hasUsableAnchors(_ raw: [BleAnchorFloor]) -> Bool {
+        !usable(raw).floors.isEmpty
+    }
+
     /// 쓸 수 있는 등록 목록 — 건물·층 ID 가 있고 MAC 을 읽을 수 있는 기기가 한 대라도 있는 층만 남긴다.
     /// MAC 없는 기기는 층 안에 그대로 둔다(맞추지만 않는다 — 전파지도가 디바이스 이름을 쓴다). 두 번째 값 = MAC 없는 기기 수.
-    private static func usable(_ raw: [BleAnchorFloor]) -> (floors: [BleAnchorFloor], withoutMac: Int) {
+    /// start()·reloadAnchors()·begin()(hasUsableAnchors) 이 모두 이 하나로 거른다.
+    static func usable(_ raw: [BleAnchorFloor]) -> (floors: [BleAnchorFloor], withoutMac: Int) {
         var withoutMac = 0
         let list = raw.filter { f in
             guard !f.buildingId.isEmpty, !f.floorId.isEmpty else { return false }

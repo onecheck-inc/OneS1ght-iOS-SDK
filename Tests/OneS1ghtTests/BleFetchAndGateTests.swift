@@ -163,7 +163,7 @@ final class BleFetchAndGateTests: XCTestCase {
         let spy = SpyProvider()
         FloorSession.bleProviderFactory = { spy }
         FloorSession.uwbBlockOverride = .some(.deviceNotSupported)
-        let session = try await initialized(anchors: #"{ "floors": [ { "building_id": "b-1", "floor_id": "3", "anchors": [ { "id": 1, "name": "A" } ] } ] }"#)
+        let session = try await initialized(anchors: #"{ "floors": [ { "building_id": "b-1", "floor_id": "3", "anchors": [ { "id": 1, "name": "A", "mac": "02:00:00:00:03:01" } ] } ] }"#)
 
         try await session.begin()
 
@@ -221,8 +221,9 @@ final class BleFetchAndGateTests: XCTestCase {
         XCTAssertEqual(OneS1ght.coordinatorRef?.bleAnchorFloors?.map(\.floorId), ["3"])
     }
 
-    /// 이 경로가 없는 옛 서버(404)는 다시 묻지 않는다 — 등록 기기 없음과 같다(Android 와 같다).
-    func testNoUwb_oldServer404_isNotAskedAgainOnBegin() async throws {
+    /// 이 경로가 없는 옛 서버(404) — 등록 기기 없음과 같다. 콘솔 변경(`ble.changed`·재동기화) 때는 다시 묻지 않지만
+    /// begin() 때는 늘 다시 묻는다(리뷰 ⑧) — 그새 서버가 올라오면 BLE 로 간다.
+    func testNoUwb_oldServer404_isAskedAgainOnEveryBegin_butNotOnConsoleChanges() async throws {
         let spy = SpyProvider()
         FloorSession.bleProviderFactory = { spy }
         FloorSession.uwbBlockOverride = .some(.osVersionTooLow)
@@ -230,11 +231,79 @@ final class BleFetchAndGateTests: XCTestCase {
         try await OneS1ght.initialize(sdkKey: "ock_sdk_test", baseURL: Fixture.baseURL)
         OneS1ght.identify(profileId: "pf_1")
         let session = try OneS1ght.floorSession()
+        let coordinator = try XCTUnwrap(OneS1ght.coordinatorRef)
+
+        await coordinator.refreshBleAnchors()          // 콘솔 변경 때의 새로 받기 — 404 를 적어 둔 동안 묻지 않는다
+        XCTAssertEqual(Fixture.requests(endingWith: "/positioning/ble-anchors").count, 1)
 
         for _ in 0..<2 {
             do { try await session.begin(); XCTFail("등록 기기가 없는데 시작됨") } catch let e as SdkError { XCTAssertEqual(e, .osVersionTooLow) }
         }
-        XCTAssertEqual(Fixture.requests(endingWith: "/positioning/ble-anchors").count, 1)
+        XCTAssertEqual(Fixture.requests(endingWith: "/positioning/ble-anchors").count, 3, "begin 마다 다시 묻는다")
+        await coordinator.refreshBleAnchors()          // 또 404 였다 — 다시 적어 두어 콘솔 변경 때는 묻지 않는다
+        XCTAssertEqual(Fixture.requests(endingWith: "/positioning/ble-anchors").count, 3)
+        XCTAssertEqual(spy.starts, 0)
+
+        Fixture.route(["/positioning/ble-anchors": (200, #"{ "floors": [ { "building_id": "b-1", "floor_id": "3", "anchors": [ { "id": 1, "name": "A", "mac": "02:00:00:00:03:01" } ] } ] }"#),
+                       "/config": (200, #"{ "geo_sdk_key": "k" }"#)])
+        try await session.begin()
+        XCTAssertEqual(spy.starts, 1, "서버가 올라오면 BLE 로 간다")
+    }
+
+    /// 등록 기기가 있어도 쓸 수 있는 기기(MAC 이 있는 기기)가 없으면 전과 같은 오류다 — provider 와 같은 거르기(리뷰 ⑦).
+    /// 예전엔 begin() 이 BLE 로 간 뒤 provider 가 켜자마자 닫았다.
+    func testNoUwb_onlyDevicesWithoutMac_throwsAsBefore() async throws {
+        let spy = SpyProvider()
+        FloorSession.bleProviderFactory = { spy }
+        FloorSession.uwbBlockOverride = .some(.deviceNotSupported)
+        let session = try await initialized(anchors: #"{ "floors": [ { "building_id": "b-1", "floor_id": "3", "anchors": [ { "id": 1, "name": "A" }, { "id": 2, "name": "B", "mac": "not-a-mac" } ] }, { "building_id": "", "floor_id": "4", "anchors": [ { "id": 3, "name": "C", "mac": "02:00:00:00:04:01" } ] } ] }"#)
+
+        do {
+            try await session.begin()
+            XCTFail("쓸 수 있는 기기가 없는데 시작됨")
+        } catch let e as SdkError {
+            XCTAssertEqual(e, .deviceNotSupported)
+        }
+        XCTAssertEqual(spy.starts, 0)
+        XCTAssertFalse(session.isRunning)
+    }
+
+    /// 초기화가 덜 끝났어도(initialize 때 서버가 잠깐 안 됐다) begin() 이 UWB 갈래처럼 준비부터 하고 BLE 로 간다(리뷰 ①).
+    func testNoUwb_notPreparedYet_preparesThenBeginsOverBle() async throws {
+        let spy = SpyProvider()
+        FloorSession.bleProviderFactory = { spy }
+        FloorSession.uwbBlockOverride = .some(.deviceNotSupported)
+        Fixture.route(["/auth/verify": (500, "{}")])
+        do { try await OneS1ght.initialize(sdkKey: "ock_sdk_test", baseURL: Fixture.baseURL); XCTFail("초기화가 통과함") } catch {}
+        OneS1ght.identify(profileId: "pf_1")
+        let session = try OneS1ght.floorSession()
+        XCTAssertFalse(OneS1ght.isInitialized)
+
+        Fixture.route(["/positioning/ble-anchors": (200, #"{ "floors": [ { "building_id": "b-1", "floor_id": "3", "anchors": [ { "id": 1, "name": "A", "mac": "02:00:00:00:03:01" } ] } ] }"#),
+                       "/config": (200, #"{ "geo_sdk_key": "k" }"#)])
+        try await session.begin()
+
+        XCTAssertTrue(OneS1ght.isInitialized)
+        XCTAssertEqual(spy.starts, 1)
+        XCTAssertTrue(session.isRunning)
+    }
+
+    /// 준비가 또 실패하면 UWB 갈래와 같이 그 오류를 던진다 — 기기 오류로 바꾸지 않는다.
+    func testNoUwb_prepareFailsAgain_throwsThePrepareError() async throws {
+        let spy = SpyProvider()
+        FloorSession.bleProviderFactory = { spy }
+        FloorSession.uwbBlockOverride = .some(.deviceNotSupported)
+        Fixture.route(["/auth/verify": (500, "{}")])
+        do { try await OneS1ght.initialize(sdkKey: "ock_sdk_test", baseURL: Fixture.baseURL); XCTFail("초기화가 통과함") } catch {}
+        OneS1ght.identify(profileId: "pf_1")
+        let session = try OneS1ght.floorSession()
+
+        do {
+            try await session.begin()
+            XCTFail("준비가 안 됐는데 시작됨")
+        } catch {
+            XCTAssertTrue(error is ApiError, "준비 오류 그대로: \(error)")
+        }
         XCTAssertEqual(spy.starts, 0)
     }
 

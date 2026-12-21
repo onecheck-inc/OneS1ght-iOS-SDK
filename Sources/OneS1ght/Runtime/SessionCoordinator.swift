@@ -230,7 +230,8 @@ final class SessionCoordinator {
     /// 빈 목록 = 등록된 기기 없음(이 경로가 없는 옛 서버 포함). Android `SessionCoordinator.bleAnchorFloors` 와 같다.
     private(set) var bleAnchorFloors: [BleAnchorFloor]?
 
-    /// 이 경로가 없는 옛 서버였다(404) — 등록된 기기가 없는 것과 같고, 다시 묻지 않는다.
+    /// 이 경로가 없는 옛 서버였다(404) — 등록된 기기가 없는 것과 같다. 콘솔 변경(`ble.changed`·재동기화) 때는 다시 묻지 않고,
+    /// begin() 때만 다시 묻는다(refreshBleAnchorsForBegin — 그새 서버가 올라왔을 수 있다).
     private var bleAnchorsUnsupported = false
 
     /// 등록된 고정 BLE 기기 목록을 받는다 — 한 번 받았으면 다시 받지 않는다. **초기화를 막지 않는다.**
@@ -239,10 +240,17 @@ final class SessionCoordinator {
         await fetchBleAnchors()
     }
 
-    /// 등록된 고정 BLE 기기 목록을 **새로** 받는다(받아 둔 것이 있어도) — begin() 과 콘솔 변경(`ble.changed`·재동기화)이 부른다.
+    /// 등록된 고정 BLE 기기 목록을 **새로** 받는다(받아 둔 것이 있어도) — 콘솔 변경(`ble.changed`·재동기화)이 부른다.
     /// 못 받으면 받아 둔 목록을 그대로 둔다. 이 경로가 없는 옛 서버면 묻지 않는다.
     func refreshBleAnchors() async {
         guard !bleAnchorsUnsupported else { return }
+        await fetchBleAnchors()
+    }
+
+    /// begin() 이 부른다 — 늘 다시 묻는다. 옛 서버(404)로 적어 둔 것도 풀고 묻는다: 한 번 404 면 앱을 다시 켤 때까지
+    /// 끝내 안 물어, 그새 서버가 올라와도 BLE 로 가지 못했다. 또 404 면 다시 적어 둔다.
+    func refreshBleAnchorsForBegin() async {
+        bleAnchorsUnsupported = false
         await fetchBleAnchors()
     }
 
