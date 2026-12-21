@@ -181,7 +181,8 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
     /// 이번 스캔에서 한 번이라도 들린 등록 기기(층 번호·기기 번호).
     private var heard = Set<Int64>()
 
-    /// 받아 둔 전파지도(건물/층) — 층을 잃었다 다시 잡아도 또 받지 않는다. 좌표를 못 내는 층은 nil 로 적어 둔다.
+    /// 받아 둔 전파지도(건물/층) — 층을 잃었다 다시 잡아도, 멈췄다 다시 켜도(백그라운드에 다녀와도) 또 받지 않는다.
+    /// 좌표를 못 내는 층은 nil 로 적어 둔다. 버리는 것은 reloadAnchors 의 `.forget`·`.refetch` 와 등록 기기가 바뀐 층뿐이다.
     private var maps: [String: BleRadioMap?] = [:]
     private var mapTask: Task<Void, Never>?
     private var tickLoop: BleTickHandle?
@@ -192,8 +193,8 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
 
     /// 스캔을 건(다시 건) 시각 — 스캔이 조용히 멈췄는지 보는 기준.
     private var scanStartedMs: Int64 = 0
-    /// 지금 계산기를 켠 시각 — 갓 켠 계산기는 아직 들은 것이 없다. 이때부터 조용한지를 잰다(아래 tick).
-    private var trackerStartedMs: Int64 = 0
+    /// 등록 기기로 맞춘 광고를 마지막으로 받은 시각 — 스캔이 살아 있는지 보는 기준(evaluate). 좌표 계산과 상관없이 잰다.
+    private var lastAnchorAdvertMs: Int64 = 0
     private let watchdog = BleScanWatchdog()
 
     /// 마지막으로 남긴 「MAC 없는 등록 기기」 수 — 같은 수를 되풀이해 남기지 않는다.
@@ -219,6 +220,8 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
             fail(.floorNotDetected, "ble anchors=0", retryable: false)
             return
         }
+        // 받아 둔 전파지도는 멈췄다 다시 켜도 그대로 쓴다 — 그사이 등록 기기가 바뀐 층의 것만 버린다(그 층의 기기로 차린 지도다).
+        keepMaps(from: floors, to: list)
         floors = list
         matcher = BleAnchorMatcher(floors: list, matchByName: matchByName)
         detector = makeDetector(list)
@@ -240,6 +243,8 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
         isRunning = true
         searchingSinceMs = nowMs()
         warnedNotDetected = false
+        lastAnchorAdvertMs = 0
+        watchdog.reset()
         log(.info, SdkLocalized.format("ble.floorSearch", list.reduce(0) { $0 + $1.anchors.count }, list.count))
         loop = ticker.every(BleFloorDetector.evaluateEveryMs) { [weak self] in self?.evaluate() }
     }
@@ -261,6 +266,7 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
     private func onAdvert(_ adv: BleAdvert) {
         guard isRunning, adv.rssi != Self.rssiUnknown, let hits = matcher?.match(adv), !hits.isEmpty else { return }
         let now = nowMs()
+        lastAnchorAdvertMs = now   // 스캔이 살아 있다 — 버린 기기(②)의 광고여도 스캔은 돈다
         // ② 이름으로 맞춘 광고(같은 이름이 여러 층에 등록돼 있으면 그 층들 모두 hit)는 이름 하나로 센다.
         if let name = adv.name, let peripheral = adv.peripheralId, hits.contains(where: { $0.byName }) {
             noteNameSighting(name, hits, peripheral, now)
@@ -295,11 +301,18 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
                 announceFloorLost(nowMs: now)
             }
         }
-        if floor == nil, !warnedNotDetected, now - searchingSinceMs >= Self.floorDetectDelayMs {
+        if floor == nil, !warnedNotDetected, now &- searchingSinceMs >= Self.floorDetectDelayMs {
             // 한 번만 알린다 — 같은 줄이 로그를 덮지 않게.
             warnedNotDetected = true
             delegate?.provider(self, didReport: .floorNotDetected,
                                context: "ble anchors=\(floors.reduce(0) { $0 + $1.anchors.count }) heard=\(heard.count) after=\(Self.floorDetectDelayMs / 1000)s")
+        }
+        // 스캔은 오래 켜 두면 조용히 멈추는 기기가 있다 — 등록 기기가 한동안 안 들리거나 오래 돌았으면 다시 건다.
+        // 층·좌표 계산과 상관없이 여기서 본다: 예전엔 좌표 계산(tick) 안에서만 봐, 전파지도가 없는 층·지도를 받는 중·층을
+        // 못 잡은 동안에는 멈춘 스캔을 다시 켜지 않았다(2026-12-21 리뷰 ②). 다시 걸다 실패하면 restartScan 이 멈춘다 — 맨 끝에 둔다.
+        if watchdog.shouldRestart(nowMs: now, lastAnchorPacketMs: lastAnchorAdvertMs, scanStartedMs: scanStartedMs)
+            || watchdog.shouldRefresh(nowMs: now, scanStartedMs: scanStartedMs) {
+            restartScan()
         }
     }
 
@@ -361,7 +374,7 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
     private func beginPositioning(_ floor: BleAnchorFloor) {
         guard let fetch = radioMap, let makeMotion = motion else { return }
         let key = Self.key(floor)
-        // nil 로 적어 둔 층 = 좌표를 낼 수 없다(다시 켜기 전까지 다시 걸지 않는다).
+        // nil 로 적어 둔 층 = 좌표를 낼 수 없다(목록·전파지도를 다시 읽기 전까지 다시 걸지 않는다 — maps 주석).
         if let cached = maps[key], cached == nil { return }
         let compute = self.compute
         mapTask = Task { @MainActor [weak self] in
@@ -417,7 +430,7 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
                 }
                 await sleep(Self.mapRetryMs)
             case .unusable(let reason)?:
-                // 다시 받아도 같다 — 이 층은 층만 알린다. 다시 켜기 전까지 한 번만 남긴다(maps 에 nil 로 적어 둔다).
+                // 다시 받아도 같다 — 이 층은 층만 알린다. 목록·전파지도를 다시 읽기 전까지 한 번만 남긴다(maps 에 nil 로 적어 둔다).
                 maps[key] = .some(nil)
                 log(.warn, SdkLocalized.format("ble.mapUnavailable", floor.floorId, reason))
                 delegate?.provider(self, didReport: .radioMapUnavailable, context: "floor=\(floor.floorId) reason=\(reason)")
@@ -442,8 +455,6 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
         tracker = t
         trackerMap = map
         trackerFloor = floorIndex
-        trackerStartedMs = nowMs()
-        watchdog.reset()
         log(.info, SdkLocalized.format("ble.positionStart", floor.floorId, map.index.cellCount, map.deviceCount))
         tickLoop = ticker.every(BlePositionTracker.tickMs) { [weak self] in self?.tick(floor) }
     }
@@ -466,13 +477,7 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
                                    at: wallClock())
             }
         }
-        // 스캔은 오래 켜 두면 조용히 멈추는 기기가 있다 — 한동안 안 들리거나 오래 돌았으면 다시 건다.
-        // 조용한 때는 계산기를 켠 때부터 잰다: 예전엔 갓 켠 계산기(들은 것 0)를 스캔을 켠 때부터 조용했던 것으로 봐, 층을 다시
-        // 잡거나 콘솔 변경으로 계산을 새로 차릴 때마다 멀쩡한 스캔을 한 번 다시 걸었다.
-        if watchdog.shouldRestart(nowMs: now, lastAnchorPacketMs: max(t.lastPacketMs, trackerStartedMs), scanStartedMs: scanStartedMs)
-            || watchdog.shouldRefresh(nowMs: now, scanStartedMs: scanStartedMs) {
-            restartScan()
-        }
+        // 스캔 감시는 여기서 하지 않는다 — evaluate 가 provider 가 받은 광고로 본다(두 번 다시 걸지 않게).
     }
 
     /// ③ 계산기가 계속 어긋나는 기기를 뺐다 — 이번 세션 동안 빼 두고 한 번 남긴다.
@@ -497,7 +502,7 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
     }
 
     /// 좌표 계산이 쓸 수 없는 값을 냈다 — 앱을 죽이지 않고 이 층의 좌표만 끈다. 층은 계속 알린다.
-    /// 다시 켜기 전까지 이 층에서 계산을 다시 걸지 않는다(같은 지도면 같은 자리에서 또 멈춘다).
+    /// 목록·전파지도를 다시 읽기 전까지 이 층에서 계산을 다시 걸지 않는다(같은 지도면 같은 자리에서 또 멈춘다).
     private func giveUpPositioning(_ floor: BleAnchorFloor, reason: String) {
         endPositioning()
         maps[Self.key(floor)] = .some(nil)
@@ -567,17 +572,11 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
                 nextHeard.insert(Int64(nf) << 32 | Int64(na))
             }
         }
-        // 받아 둔 전파지도는 기기가 그대로인 층의 것만 남긴다 — 지도는 그 층의 등록 기기로 차린 것이다.
-        var kept: [String: BleRadioMap?] = [:]
-        for f in list {
-            let key = Self.key(f)
-            if let of = oldIndexByKey[key], old[of].anchors == f.anchors, let cached = maps[key] { kept[key] = cached }
-        }
+        keepMaps(from: old, to: list)
         floors = list
         matcher = BleAnchorMatcher(floors: list, matchByName: matchByName)
         detector = fresh
         heard = nextHeard
-        maps = kept
         log(.info, SdkLocalized.format("ble.anchorsReloaded", list.reduce(0) { $0 + $1.anchors.count }, list.count))
 
         guard let current = detectedFloor else { return false }
@@ -593,6 +592,18 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
         // 그대로인 층 — 앞에 층이 끼거나 빠져 번호만 바뀌었을 수 있다.
         if tracker != nil, let index = list.firstIndex(of: next) { trackerFloor = index }
         return false
+    }
+
+    /// 받아 둔 전파지도는 기기가 그대로인 층의 것만 남긴다 — 지도는 그 층의 등록 기기로 차린 것이다(같은 건물·층 ID 의 첫 층끼리 본다).
+    private func keepMaps(from old: [BleAnchorFloor], to list: [BleAnchorFloor]) {
+        var oldByKey: [String: BleAnchorFloor] = [:]
+        for f in old where oldByKey[Self.key(f)] == nil { oldByKey[Self.key(f)] = f }
+        var kept: [String: BleRadioMap?] = [:]
+        for f in list {
+            let key = Self.key(f)
+            if let o = oldByKey[key], o.anchors == f.anchors, let cached = maps[key] { kept[key] = cached }
+        }
+        maps = kept
     }
 
     /// MAC 을 읽을 수 없는 등록 기기가 있으면 그 수를 한 번 남긴다(콘솔에서 MAC 을 넣어야 쓰인다).
@@ -660,13 +671,13 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
         fail(failure, "ble scan restart", retryable: false)
     }
 
+    /// 스캔에 딸린 것을 거둔다. 받아 둔 전파지도(maps)는 그대로 둔다 — 다시 켤 때 또 받지 않게(maps 주석).
     private func clear() {
         loop?.cancel()
         loop = nil
         matcher = nil
         detector = nil
         endPositioning()
-        maps.removeAll()
     }
 
     private func loseFloor() {

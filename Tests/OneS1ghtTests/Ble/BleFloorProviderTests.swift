@@ -323,6 +323,17 @@ final class BleFloorProviderFloorTests: XCTestCase {
         XCTAssertTrue(logs.contains { $0.contains("(master)") })
     }
 
+    /// 스캔 감시는 층을 못 잡은 동안에도 돈다(리뷰 ②) — 등록 기기가 한 번도 안 들리면 10초 뒤 스캔을 다시 건다.
+    func testScanWatchdog_runsWhileNoFloorIsDetected() {
+        let p = provider()
+        p.start()
+        hearFor(9_500, "02:00:00:00:99:99")
+        XCTAssertEqual(scanner.starts, 1)
+        hearFor(1_000, "02:00:00:00:99:99")
+        XCTAssertEqual(scanner.starts, 2)
+        XCTAssertTrue(p.isRunning)
+    }
+
     /// 마스터가 일부 층에만 있다(리뷰 ④) — 마스터 없는 1층에 서 있는데 위층 마스터가 바닥 너머 -80 dBm 으로 들려도 1층이다.
     func testFloorWithoutAMaster_isNotLostToAFaintMasterUpstairs() {
         let ground = BleAnchorFloor(buildingId: "b-1", floorId: "1", anchors: (0..<8).map { i in
@@ -357,6 +368,8 @@ final class BleFloorProviderPositionTests: XCTestCase {
     private var fetches: [String] = []
     private var motions: [FakeMotion] = []
     private var mapAnswer: () throws -> ResRadioMap? = { RadioMapFixture.response() }
+    /// provider 가 anchors() 로 읽는 목록 — 3층에는 전파지도가 있고(RadioMapFixture) 4층에는 기기만 있다.
+    private var anchorList: [BleAnchorFloor] = []
 
     override func setUp() async throws {
         ticker = ManualBleTicker()
@@ -365,14 +378,14 @@ final class BleFloorProviderPositionTests: XCTestCase {
         recorder = BleRecorder()
         logs = []; fetches = []; motions = []
         mapAnswer = { RadioMapFixture.response() }
+        anchorList = [RadioMapFixture.floor(),
+                      BleAnchorFloor(buildingId: "b-1", floorId: "4", anchors: [BleAnchor(id: 3, name: "C", mac: "02:00:00:00:04:01")])]
     }
 
-    /// 3층에는 전파지도가 있고(RadioMapFixture) 4층에는 기기만 있다.
     private func provider() -> BleFloorProvider {
         let t = ticker!
         let p = BleFloorProvider(
-            anchors: { [RadioMapFixture.floor(),
-                        BleAnchorFloor(buildingId: "b-1", floorId: "4", anchors: [BleAnchor(id: 3, name: "C", mac: "02:00:00:00:04:01")])] },
+            anchors: { [unowned self] in self.anchorList },
             scanner: scanner, matchByName: false, ticker: t, nowMs: { t.now },
             radioMap: { [weak self] b, f in
                 self?.fetches.append("\(b)/\(f)")
@@ -606,7 +619,9 @@ final class BleFloorProviderPositionTests: XCTestCase {
         XCTAssertGreaterThan(recorder.fixes.count, before)
     }
 
-    func testStop_endsPositioning_andStartingAgainFetchesTheMapAgain() async {
+    /// 멈췄다 다시 켜면(백그라운드에 다녀오면) 받아 둔 전파지도를 그대로 쓴다 — 다시 받지 않는다(리뷰 ⑥).
+    /// 층은 멈출 때 잃었다고 알린다 — iOS UWB provider 가 멈출 때(hubStopped) 층 nil 을 알리는 것과 같다.
+    func testStop_endsPositioning_andStartingAgainReusesTheFetchedMap() async {
         let p = provider()
         p.start()
         await standAt(6.5, 1.5, 10_000)
@@ -614,14 +629,76 @@ final class BleFloorProviderPositionTests: XCTestCase {
 
         XCTAssertFalse(p.isPositioning)
         XCTAssertEqual(motions.first?.stops, 1)
+        XCTAssertEqual(recorder.floors, ["3", nil])
         let before = recorder.fixes.count
         await standAt(6.5, 1.5, 3_000)
         XCTAssertEqual(recorder.fixes.count, before)
 
         p.start()
         await standAt(6.5, 1.5, 10_000)
-        XCTAssertEqual(fetches.count, 2)
+        XCTAssertEqual(recorder.floors, ["3", nil, "3"])
+        XCTAssertEqual(fetches.count, 1, "받아 둔 전파지도를 다시 쓴다")
+        XCTAssertEqual(motions.count, 2, "계산은 새로 시작한다")
         XCTAssertGreaterThan(recorder.fixes.count, before)
+    }
+
+    /// 멈춘 사이 그 층의 등록 기기가 바뀌었으면 그 층의 지도는 버리고 다시 받는다(지도는 그 층의 기기로 차린 것이다).
+    func testStop_devicesOfTheFloorChangedMeanwhile_fetchesTheMapAgain() async {
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+        p.stop()
+
+        var changed = RadioMapFixture.anchors()
+        changed.append(BleAnchor(id: 99, name: "New", mac: "02:00:00:00:00:B9"))
+        anchorList[0] = BleAnchorFloor(buildingId: RadioMapFixture.building, floorId: RadioMapFixture.floorId, anchors: changed)
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+
+        XCTAssertEqual(fetches, ["b-1/3", "b-1/3"])
+        XCTAssertTrue(p.isPositioning)
+    }
+
+    /// 다른 층의 기기만 바뀌었으면 잡은 층의 지도는 그대로 쓴다.
+    func testStop_otherFloorChangedMeanwhile_keepsTheMap() async {
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+        p.stop()
+
+        anchorList[1] = BleAnchorFloor(buildingId: "b-1", floorId: "4", anchors: [BleAnchor(id: 3, name: "C", mac: "02:00:00:00:04:01"),
+                                                                                 BleAnchor(id: 5, name: "E", mac: "02:00:00:00:04:02")])
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+
+        XCTAssertEqual(fetches, ["b-1/3"])
+        XCTAssertTrue(p.isPositioning)
+    }
+
+    /// 스캔 감시는 좌표 계산과 상관없이 돈다(리뷰 ②) — 전파지도가 없는 층(계산이 안 돈다)에서도 등록 기기가 5초 넘게 안 들리면
+    /// 스캔을 다시 건다.
+    func testScanWatchdog_runsOnAFloorWithoutARadioMap() async {
+        mapAnswer = { ResRadioMap(buildingId: "b-1", floorId: "3", hasMap: false) }
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+        XCTAssertFalse(p.isPositioning)
+        XCTAssertEqual(scanner.starts, 1)
+
+        await silence(6_000)
+        XCTAssertEqual(scanner.starts, 2, "멈춘 스캔을 다시 건다")
+        XCTAssertTrue(p.isRunning)
+    }
+
+    /// 계산이 도는 층에서도 한 번만 다시 건다 — 감시는 한 곳(evaluate)에만 있다.
+    func testScanWatchdog_restartsOnceWhilePositioning() async {
+        let p = provider()
+        p.start()
+        await standAt(6.5, 1.5, 10_000)
+        XCTAssertTrue(p.isPositioning)
+
+        await silence(6_000)
+        XCTAssertEqual(scanner.starts, 2)
     }
 
     func testScanThatCannotBeRestarted_stopsLikeAFailedStart() async {
