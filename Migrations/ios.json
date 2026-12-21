@@ -1,6 +1,6 @@
 {
   "platform": "ios",
-  "currentVersion": "0.2.9",
+  "currentVersion": "0.2.10",
   "_readme": [
     "판올림마다 이 파일에 한 칸을 더한다. 비어 있으면 MCP 가 '변경 없음' 이라고 답할 근거가 없어",
     "에이전트가 추측으로 코드를 고치게 된다 — 그게 이 파일이 존재하는 이유다.",
@@ -378,6 +378,20 @@
       "summary": "좌표 전송 간격을 콘솔이 정한다(verify 응답 upload_interval_sec, 1~60초). 콘솔은 데모 키에만 2초를 주고, 그 밖의 키는 지금처럼 60초. 공개 API 변경 없음.",
       "action": "의존성 해석만 다시 하면 된다. SDK 코드는 고칠 것이 없다.",
       "changes": []
+    },
+    {
+      "from": "0.2.9",
+      "to": "0.2.10",
+      "breaking": false,
+      "summary": "UWB 를 쓸 수 없는 기기(iOS 27 미만·UWB 미지원)에서, 그 건물에 콘솔 BLE 기기가 등록돼 있으면 FloorSession.begin() 이 E2001·E2002 대신 BLE 로 측위한다(층 onFloorDetected·좌표 onPosition, 구역 이벤트 없음). 초기화가 덜 끝났으면 begin() 이 마저 하고, 실패하면 기기 오류 대신 그 오류(키·네트워크)를 던진다. 로그 코드 E3010(층에 BLE 전파지도 없음)·E3011(BLE 기기 확인 실패) 추가(둘 다 WARN). 공개 API 시그니처 변경 없음.",
+      "action": "① 의존성 해석만 다시 하면 된다. ② begin() 의 E2001·E2002 catch 나 deviceAvailability·requestPermission() 의 .unsupported 로 측위 화면을 숨기던 앱은, BLE 기기가 등록된 건물에서는 측위가 시작된다는 점을 반영한다 — 화면을 막을지는 begin() 의 throw 로만 정한다. BLE 측위에서는 구역 이벤트가 오지 않는다. ③ SdkErrorCode 를 빠짐없는 switch 로 다루고 @unknown default 가 없으면 .radioMapUnavailable·.bleDeviceUnverified 를 더한다. ④ BLE 측위는 Info.plist 의 NSBluetoothAlwaysUsageDescription 을 쓴다(UWB 연동에 이미 필요한 키) — 없으면 BLE 스캔을 시작하지 않고 E2003(reason=info_plist_missing)이 남는다.",
+      "changes": [
+        {
+          "why": "UWB 를 쓸 수 없는 기기도 BLE 기기가 등록된 건물에서는 측위된다 — deviceAvailability 는 UWB 기준의 답이라 이 값으로 화면을 숨기면 BLE 측위를 막는다.",
+          "before": "switch OneS1ght.deviceAvailability {\ncase .available:          break\ncase .osVersionTooLow:    showNotice(\"iOS 27 이상이 필요합니다\")\ncase .deviceNotSupported: hidePositioningFeatures()\n}",
+          "after": "do {\n    try await OneS1ght.floorSession().begin()   // UWB 가 없어도 건물에 BLE 기기가 있으면 시작된다\n} catch SdkError.deviceNotSupported, SdkError.osVersionTooLow {\n    hidePositioningFeatures()                   // UWB·BLE 둘 다 안 되는 기기만 여기로 온다\n}"
+        }
+      ]
     }
   ]
 }
