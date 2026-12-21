@@ -235,8 +235,8 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
 
         if let failure = startScan() {
             clear()
-            // 셋 다 사람이 풀어야 한다(Bluetooth 켜기 · 권한 허용 · 기기) — 다시 켜 보지 않는다.
-            fail(failure, "ble scan", retryable: false)
+            // 넷 다 사람이 풀어야 한다(Bluetooth 켜기 · 권한 허용 · 기기 · 앱 Info.plist) — 다시 켜 보지 않는다.
+            fail(failure, ["ble scan", scanStartReason].compactMap { $0 }.joined(separator: " "), retryable: false)
             return
         }
 
@@ -673,8 +673,18 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
         let started = scanner.start(onAdvert: { [weak self] in self?.onAdvert($0) },
                                     onFailed: { [weak self] in self?.onScanFailed($0) })
         scanStartedMs = nowMs()
+        if started == .usageDescriptionMissing {
+            // 앱 설정 문제 — 앱이 고쳐야 한다. 스캔은 걸지 않았다(걸었으면 iOS 가 앱을 끝냈다).
+            log(.error, SdkLocalized.text("uwb.err9"))
+            scanStartReason = "reason=info_plist_missing key=\(BleBluetoothUsage.key)"
+        } else {
+            scanStartReason = nil
+        }
         return Self.code(for: started)
     }
+
+    /// 마지막으로 스캔을 못 건 까닭(오류 문맥에 붙인다). 없으면 nil.
+    private var scanStartReason: String?
 
     private func restartScan() {
         scanner.stop()
@@ -712,7 +722,7 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
         switch start {
         case .ok: return nil
         case .bluetoothOff: return .bluetoothOff
-        case .permissionDenied: return .permissionDenied
+        case .permissionDenied, .usageDescriptionMissing: return .permissionDenied
         case .unsupported: return .deviceNotSupported
         }
     }

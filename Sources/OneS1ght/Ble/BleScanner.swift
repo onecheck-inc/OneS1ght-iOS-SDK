@@ -18,6 +18,20 @@ enum BleScanStart: Equatable {
     case bluetoothOff
     case permissionDenied
     case unsupported
+    /// 앱 Info.plist 에 `NSBluetoothAlwaysUsageDescription` 이 없다 — 스캔을 걸지 않았다(권한 오류와 같게 다룬다).
+    case usageDescriptionMissing
+}
+
+/// 앱 Info.plist 의 Bluetooth 사용 설명. 이 문구 없이 CoreBluetooth 를 쓰면 iOS 가 **앱을 그 자리에서 끝낸다**(개인정보 접근 규칙) —
+/// SDK 는 CoreBluetooth 를 건드리기 전에 이것부터 보고, 없으면 스캔을 걸지 않고 권한 오류(E2003)로 멈춘다. 앱은 죽지 않는다.
+/// 연동 안내(Info.plist 키 표)가 이 키를 요구한다.
+enum BleBluetoothUsage {
+    static let key = "NSBluetoothAlwaysUsageDescription"
+
+    static func declared(in bundle: Bundle = .main) -> Bool {
+        guard let text = bundle.object(forInfoDictionaryKey: key) as? String else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 
 /// 스캔이 도중에 멈춘 이유.
@@ -48,9 +62,13 @@ final class CoreBluetoothBleScanner: NSObject, BleScanner {
     private var onFailed: ((BleScanFailure) -> Void)?
     /// 스캔을 원하는가 — 상태가 poweredOn 이 되는 순간 걸기 위해 둔다.
     private var wanted = false
+    /// Bluetooth 사용 설명을 찾을 Info.plist — 앱 번들.
+    var infoBundle: Bundle = .main
 
     func start(onAdvert: @escaping (BleAdvert) -> Void, onFailed: @escaping (BleScanFailure) -> Void) -> BleScanStart {
         stop()
+        // ⚠️ CoreBluetooth(CBManager·CBCentralManager)를 건드리기 전에 본다 — 문구가 없으면 iOS 가 앱을 끝낸다.
+        guard BleBluetoothUsage.declared(in: infoBundle) else { return .usageDescriptionMissing }
         // 권한 — 이미 거부됐으면 창을 띄우지 않고 끝낸다(설정에서 풀 일).
         switch CBManager.authorization {
         case .denied, .restricted: return .permissionDenied

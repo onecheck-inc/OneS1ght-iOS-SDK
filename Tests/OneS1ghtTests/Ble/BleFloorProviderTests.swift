@@ -249,6 +249,33 @@ final class BleFloorProviderFloorTests: XCTestCase {
         }
     }
 
+    /// 앱 Info.plist 에 Bluetooth 사용 설명이 없으면 스캔을 걸지 않고(걸면 iOS 가 앱을 끝낸다) 권한 오류(E2003)로 멈춘다.
+    func testBluetoothUsageDescriptionMissing_stopsWithPermissionError_withoutRetry() {
+        scanner.result = .usageDescriptionMissing
+        let p = provider()
+        p.start()
+
+        XCTAssertFalse(p.isRunning)
+        XCTAssertEqual(recorder.reports.map(\.0), [.permissionDenied])
+        XCTAssertTrue(recorder.reports.first?.1.contains("reason=info_plist_missing") ?? false, "\(recorder.reports)")
+        XCTAssertEqual(recorder.stops, [false], "앱이 고쳐야 한다 — 다시 켜 보지 않는다")
+    }
+
+    /// Bluetooth 사용 설명 확인 — 문구가 있어야(빈 칸·공백만은 없음) 있다고 본다.
+    func testBluetoothUsageDeclared_readsInfoPlist() throws {
+        XCTAssertFalse(BleBluetoothUsage.declared(in: Bundle(for: FakeBleScanner.self)), "테스트 번들엔 문구가 없다")
+        for (text, expect) in [("주변 기기 확인", true), ("   ", false)] {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ble-usage-\(UUID().uuidString).bundle")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let plist: [String: Any] = ["CFBundleIdentifier": "test.ble.usage.\(UUID().uuidString)", BleBluetoothUsage.key: text]
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: dir.appendingPathComponent("Info.plist"))
+            let bundle = try XCTUnwrap(Bundle(path: dir.path))
+            XCTAssertEqual(BleBluetoothUsage.declared(in: bundle), expect, text)
+        }
+    }
+
     func testNoRegisteredDevices_stopsWithoutScanning() {
         let p = provider([BleAnchorFloor(buildingId: "b-1", floorId: "3", anchors: []),
                           BleAnchorFloor(buildingId: "", floorId: "4", anchors: [BleAnchor(id: 1, name: "A")])])
