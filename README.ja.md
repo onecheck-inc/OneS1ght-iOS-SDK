@@ -15,8 +15,9 @@ SDK について
 
 | 項目 | 要件 |
 |---|---|
-| 測位 | **iOS 27.0 以上** ・ **iPhone 12 以降**（UWB チップ搭載） |
-| パッケージ導入 | iOS 18.0 以上 — 非対応端末でもアプリは正常に動作し、SDK のみ無効になります |
+| UWB 測位 | **iOS 27.0 以上** ・ **iPhone 12 以降**（UWB チップ搭載） |
+| BLE 測位 | UWB を使えない端末（iOS 18.0 以上） ・ コンソールへの BLE デバイス登録 — [BLE 測位](#ble-測位) |
+| パッケージ導入 | iOS 18.0 以上 — 非対応端末でもアプリは正常に動作し、測位は BLE で行うか（コンソールに BLE デバイスがある場合）SDK のみ無効になります |
 | ビルド環境 | Xcode 27 以上 |
 
 SDK が実際に動作するには、キーと空間設定が先に用意されている必要があります。
@@ -25,7 +26,8 @@ SDK が実際に動作するには、キーと空間設定が先に用意され�
 |---|---|
 | SDK キー (`ock_sdk_…`) | OneS1ght コンソール → **モバイル SDK** |
 | 建物・フロア・ロケーターの設置 | 統合管理者（導入時に実施） |
-| ゾーン | OneS1ght コンソール → **空間管理** |
+| ゾーン | OneS1ght コンソール → **スペーススタジオ** |
+| BLE デバイス・電波マップ（BLE 測位） | OneS1ght コンソール → **スペーススタジオ** → **BLE** タブ |
 
 ---
 
@@ -139,15 +141,18 @@ try await OneS1ght.initialize(sdkKey: "ock_sdk_…")
 
 ```swift
 switch OneS1ght.deviceAvailability {
-case .available:          break
-case .osVersionTooLow:    showNotice("iOS 27 以上でご利用いただけます")
-case .deviceNotSupported: showNotice("iPhone 12 以降でご利用いただけます")
+case .available:          break   // UWB 測位
+case .osVersionTooLow,
+     .deviceNotSupported: break   // BLE 測位 — Bluetooth の権限は begin() 時に iOS が要求（Step 6「BLE 測位」）
 @unknown default:         break
 }
 ```
 
 throw せず `initialize` の前でも呼べるため、ネットワークにアクセスする前に案内 UI を
 分岐できます。
+
+⚠️ **UWB 測位を基準にした結果です。** `.available` でなくても、コンソールに BLE デバイスが登録されていれば `begin()` は
+BLE で測位します — この値で測位画面を塞がないでください。
 
 ---
 
@@ -173,7 +178,7 @@ Step 1 の Info.plist キー 5 つも入れる必要があります。
 switch await OneS1ght.requestPermission() {
 case .authorized:  break
 case .denied:      showSettingsGuide()      // 再要求は不可 — 設定アプリへ誘導
-case .unsupported: showUnsupportedNotice()
+case .unsupported: break                    // UWB を使えない端末 — BLE 測位（Step 6「BLE 測位」）
 @unknown default:  break
 }
 ```
@@ -363,6 +368,31 @@ session.onConfigChanged = { change in
 座標 240件を送信 → サーバー accepted 240
 ```
 
+### BLE 測位
+
+UWB を使えない端末（iOS 27 未満、または UWB 非対応）では、`begin()` はコンソール（**スペーススタジオ** → **BLE** タブ）に
+登録された BLE デバイスで測位します。使える登録デバイスがなければ、従来どおり `SdkError.osVersionTooLow`（`E2001`）・
+`SdkError.deviceNotSupported`（`E2002`）を throw します。UWB を使える端末は、BLE デバイスが登録されていても UWB で測位します。
+
+| 項目 | BLE 測位 |
+|---|---|
+| フロア | フロアごとに指定したマスターデバイスを基準にフロアを見つけ、`onFloorDetected` で通知。登録デバイスが 20 秒間受信されないと `nil` |
+| 座標 | そのフロアの電波マップとスマートフォンのモーションセンサーで計算し `onPosition` へ — UWB と同じフロアローカルのメートル、`z` は 0、立ち止まっている間も同じ座標が続けて届く |
+| 電波マップのないフロア | フロアのみ通知し、座標はなし（`E3010`） |
+| ゾーンイベント | 発生しない（`onZoneEnter` ・ `onZoneExit` ・ `onZoneDwell` ・ `onTriggers`） |
+| `pause()` | 座標のみ停止 — `resume()` ですぐに再開 |
+| バックグラウンド | 測位を停止し、フォアグラウンドに戻ると再開（UWB と同じ） |
+| コンソールの変更 | BLE デバイス ・ マスター ・ 電波マップを変更すると、アプリを再起動しなくても反映 |
+
+BLE 測位が使うのは Bluetooth の権限だけです（位置情報 ・ Nearby Interaction の権限は要求しません）。権限ダイアログは
+`begin()` が BLE スキャンを開始するときに iOS が表示します。このような端末では `requestPermission()` はダイアログなしで
+`.unsupported` を返し、`deviceAvailability` も UWB を基準にした結果なので、この 2 つの値で測位画面を塞がないでください。
+Info.plist に `NSBluetoothAlwaysUsageDescription` がないと、SDK はスキャンを開始せず `E2003`（コンテキスト
+`reason=info_plist_missing`）を記録します — アプリは終了しません。
+
+`begin()` が戻った後に BLE スキャンを開始できないと、セッションを閉じます — `onStopped(.engineFailed)` が届き、Bluetooth
+権限の拒否 ・ Info.plist キーの欠落 `E2003` ・ Bluetooth オフ `E2004` が記録されます。原因を解消してから `begin()` を呼び直してください。
+
 ---
 
 ## 主な API
@@ -442,7 +472,7 @@ SDK は `refreshZones()` のたびにゾーンの集合が実際に変わった�
 | バックグラウンド移行 | 測位停止 + 残りを送信 |
 | `end()` | 残りを送信 |
 
-⚠️ iOS の UWB は**フォアグラウンド専用**です。バックグラウンドでは測位が停止し、復帰時に
+⚠️ iOS の UWB ・ BLE 測位は**フォアグラウンド専用**です。バックグラウンドでは測位が停止し、復帰時に
 再開されます — プラットフォームの制約であり回避できません。
 
 ⚠️ バッファはメモリ上にあります。アプリが強制終了されると未送信の座標は失われます。
@@ -459,7 +489,8 @@ SDK は `refreshZones()` のたびにゾーンの集合が実際に変わった�
 | 空間一覧が空で `floor()` が `notInitialized` | `E1007` | コンソールの測位キー設定、`/config` への到達 |
 | ゾーンイベントが発火しない | `E3004` · `E3009` | コンソールにゾーンがあるか、ゾーン名がエンジンのエリアと一致するか |
 | データが別のフロアに蓄積される | `E3008` | エンジンのフロアとコンソールのフロアが異なる |
-| 特定の端末でのみ動作しない | `E2001` · `E2002` | iOS 27 / iPhone 12 以降か |
+| 特定の端末でのみ動作しない | `E2001` · `E2002` | iOS 27 / iPhone 12 以降か、そうでなければコンソールに BLE デバイスが登録されているか |
+| BLE 測位でフロアだけ出て座標が出ない | `E3010` | そのフロアの電波マップ（コンソールのスペーススタジオ → BLE タブ） |
 | `begin()` 直後に測位が閉じる | `E2003` · `E2004` | 位置情報・Bluetooth の権限、Bluetooth のオン、Info.plist キー |
 | 連携直後に 401 | `E1002` | キーの状態・環境（production/development） |
 | コンソールにデータが表示されない | `E5001` · `E5006` | ネットワーク → バッチ間隔 |
@@ -483,6 +514,8 @@ SDK は `refreshZones()` のたびにゾーンの集合が実際に変わった�
 | `E3007` | フロア未検出（BLE）— iOS 27.2 以降なら位置情報「常に」を確認 |
 | `E3008` | エンジンのフロアとコンソールのフロアが不一致 |
 | `E3009` | エンジンのエリア名に合うコンソールのゾーンがない |
+| `E3010` | フロアに使える BLE 電波マップがない — フロアのみ通知（コンテキスト `reason`） |
+| `E3011` | BLE デバイスを確認できない — 同じデバイス名を複数のデバイスが発信（コンテキスト `ids=<n>`）、または信号が電波マップと食い違い続ける（コンテキスト `reason=outlier`）。そのデバイスはセッション中使わない（食い違うデバイスは座標計算からのみ除外） |
 | `E4001` | UWB セッション失敗 / エンジン停止 |
 | `E4002` | 座標が算出されない |
 | `E4003` | 一部のロケーターが受信できない — **WARN、測位は継続します** |
