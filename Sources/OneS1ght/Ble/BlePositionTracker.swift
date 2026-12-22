@@ -13,6 +13,11 @@
 //    [outlierTicks](3초) 이어지면 그 기기를 뺀다. 계산 안(칸 점수) 대신 여기서 보는 까닭: 칸 점수는 이미 기기 하나의 차이에
 //    상한을 둬 한 번 튀는 것은 견딘다. 여기는 「누가 계속 틀리는가」를 세는 자리라 엔진을 건드리지 않고, 끄면 계산이
 //    Android 와 한 자리도 다르지 않다.
+//  · (iOS 만) 켠 직후 바로 붙이기 — `GridHmmSettings.snapAfterStart`. 첫 자리를 잡은 뒤 약 3초 동안은 점을 천천히 옮기거나
+//    멈춰 고정하지 않고 고른 자리에 바로 붙인다(PositionPicker · PositionStabilizer). 켠 직후 틀린 첫 자리에서 기어오는
+//    시간을 줄인다. 끄면 계산이 Android 와 한 자리도 다르지 않다.
+//  · (iOS 만) 네 방향 평균 지도만 쓰기 — `GridHmmSettings.omniMapOnly`. 방향별 지도를 섞지 않는다(좌표 계산 · 방향 찾기).
+//    끄면 계산이 Android 와 한 자리도 다르지 않다.
 //  · 한 스레드에서만 부른다. 만들기(칸 그래프·다듬기 표)는 칸 수에 따라 오래 걸리니 메인 스레드 밖에서 하고,
 //    만든 뒤에는 한 스레드(메인)에서만 쓴다.
 //
@@ -69,16 +74,27 @@ final class BlePositionTracker {
     /// 계산에 쓰는 기기의 광고가 마지막으로 들어온 시각. 아직 없으면 0.
     private(set) var lastPacketMs: Int64 = 0
 
-    /// - Parameter excludeOutliers: 계속 어긋나는 기기를 스스로 뺄지(`GridHmmSettings.excludePersistentOutliers`). 기본은 끈다.
-    init(map: BleRadioMap, motion: MotionSource, excludeOutliers: Bool = false) {
+    /// - Parameters:
+    ///   - excludeOutliers: 계속 어긋나는 기기를 스스로 뺄지(`GridHmmSettings.excludePersistentOutliers`). 기본은 끈다.
+    ///   - snapAfterStart: 첫 자리를 잡은 뒤 약 3초 동안 점을 바로 붙일지(`GridHmmSettings.snapAfterStart`). 기본은 끈다.
+    ///   - omniMapOnly: 네 방향 평균 지도만 쓸지(`GridHmmSettings.omniMapOnly`). 기본은 끈다.
+    init(
+        map: BleRadioMap,
+        motion: MotionSource,
+        excludeOutliers: Bool = false,
+        snapAfterStart: Bool = false,
+        omniMapOnly: Bool = false
+    ) {
         self.map = map
         self.motion = motion
         let index = map.index
         self.index = index
         settings.excludePersistentOutliers = excludeOutliers
+        settings.snapAfterStart = snapAfterStart
+        settings.omniMapOnly = omniMapOnly
         outlierStreak = [Int](repeating: 0, count: index.anchorCount)
         engine = GridHmmEngine(index: index, settings: settings)
-        stabilizer = PositionStabilizer(index: index)
+        stabilizer = PositionStabilizer(index: index, snapAfterStart: snapAfterStart)
         autoLock = HeadingAutoLock(engine: engine)
         let windows = (0..<index.anchorCount).map { _ in RssiWindow() }
         self.windows = windows

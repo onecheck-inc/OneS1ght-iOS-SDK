@@ -79,9 +79,19 @@ final class PositionStabilizer {
 
     private(set) var lastEstimate: Estimate?
 
-    init(index: RadioMapIndex, useWallLogic: Bool = PositionStabilizer.defaultUseWallLogic) {
+    /// (iOS 만) 첫 자리를 잡은 뒤 얼마 동안은 다듬지 않고 바로 붙인다 — `GridHmmSettings.snapAfterStart`. 끄면(기본) Android 와 같다.
+    private let snapAfterStart: Bool
+    /// 첫 자리를 잡은 뒤 지난 tick 수.
+    private var ticksSinceFirstFix = 0
+
+    init(
+        index: RadioMapIndex,
+        useWallLogic: Bool = PositionStabilizer.defaultUseWallLogic,
+        snapAfterStart: Bool = false
+    ) {
         self.index = index
         self.useWallLogic = useWallLogic
+        self.snapAfterStart = snapAfterStart
         losClusterRadiusM = PositionStabilizer.losClusterRadiusM
             * KMath.max(1.0, index.gridSizeM / GridHmmConstants.baseGridSizeM)
 
@@ -131,6 +141,7 @@ final class PositionStabilizer {
 
     func reset() {
         hasSmooth = false
+        ticksSinceFirstFix = 0
         filterX = 0.0
         filterY = 0.0
         obsUpdates = 0
@@ -185,6 +196,9 @@ final class PositionStabilizer {
 
         let spreadM = computePosteriorSpreadM(belief)
         lastSpatialSpreadM = spreadM
+        // (iOS 만) 첫 자리를 잡은 뒤 얼마 동안은 느리게 다가가거나 멈춰 고정하지 않고 바로 붙인다.
+        if engineEst.initialized { ticksSinceFirstFix += 1 }
+        let justStarted = snapAfterStart && ticksSinceFirstFix <= GridHmmConstants.startSnapTicks
 
         if !engineEst.initialized {
             filterX = losRawX
@@ -201,7 +215,7 @@ final class PositionStabilizer {
             return out
         }
 
-        if !hasSmooth || obsUpdates <= GridHmmConstants.initSnapTicks {
+        if !hasSmooth || obsUpdates <= GridHmmConstants.initSnapTicks || justStarted {
             let (px, py, clamped) = corridorIfEnabled(losRawX, losRawY)
             filterX = px
             filterY = py

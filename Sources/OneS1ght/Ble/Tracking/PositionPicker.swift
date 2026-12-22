@@ -7,6 +7,8 @@
 //    이어져야 옮긴다(아주 멀면 더 까다롭게). 지금 자리가 약하면 바로 옮긴다.
 //  - 고른 칸 둘레 상위 몇 칸의 가중 평균이 다듬기 전 좌표다. 점은 그쪽으로 한 tick 에 정해진 만큼만
 //    다가간다. 서 있을 때는 아주 작은 차이는 무시하고, 멀고 약한 쪽은 헛것으로 보고 안 따라간다.
+//  - (iOS 만) `GridHmmSettings.snapAfterStart` 를 켜면, 첫 자리를 잡은 뒤 약 3초 동안은 점을 다듬지 않고
+//    고른 자리에 바로 붙인다. 끄면(기본) Android 와 같다.
 //
 
 import Foundation
@@ -48,8 +50,12 @@ final class PositionPicker {
         topScratch = [Int](repeating: 0, count: GridHmmConstants.estimateTopK)
     }
 
+    /// 첫 자리를 잡은 뒤 지난 tick 수.
+    private var ticksSinceFirstFix = 0
+
     func reset() {
         hasSmooth = false
+        ticksSinceFirstFix = 0
         forgetPeak()
     }
 
@@ -76,6 +82,9 @@ final class PositionPicker {
                 candPeak = i
             }
         }
+        // (iOS 만) 첫 자리를 잡은 뒤 얼마 동안은 아래에서 점을 바로 붙인다 — GridHmmSettings.snapAfterStart.
+        if obsUpdates > 0 { ticksSinceFirstFix += 1 }
+        let justStarted = settings.snapAfterStart && ticksSinceFirstFix <= GridHmmConstants.startSnapTicks
         if !settings.tech6AntiJump { return pickRawPeak(belief, bleUsed: bleUsed, obsUpdates: obsUpdates) }
 
         let peak: Int
@@ -181,7 +190,7 @@ final class PositionPicker {
             smoothX = rawX
             smoothY = rawY
             lastPeak = -1
-        } else if !hasSmooth || obsUpdates <= tuning.initSnapTicks {
+        } else if !hasSmooth || obsUpdates <= tuning.initSnapTicks || justStarted {
             smoothX = rawX
             smoothY = rawY
             hasSmooth = true

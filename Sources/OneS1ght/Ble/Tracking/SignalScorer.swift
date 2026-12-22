@@ -210,7 +210,7 @@ final class SignalScorer {
         if !settings.tech1DirectionalDb || !directionalAllowed {
             blend = 0.0
         } else if robust {
-            blend = GridHmmConstants.robustDirectionalBlend
+            blend = settings.robustDirectionalBlend
         } else {
             blend = tuning.directionalBlend
         }

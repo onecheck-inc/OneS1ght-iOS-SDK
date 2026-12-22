@@ -399,7 +399,13 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
             if Task.isCancelled { return }
             let source = makeMotion()
             let excludeOutliers = self.matchByName   // ③ — iOS 만 켠다
-            let built = await compute { BlePositionTracker(map: map, motion: source, excludeOutliers: excludeOutliers) }
+            let built = await compute {
+                // snapAfterStart(켠 직후 약 3초는 점을 바로 붙임) · omniMapOnly(네 방향 평균 지도만 씀) — iOS 만 켠다.
+                BlePositionTracker(
+                    map: map, motion: source, excludeOutliers: excludeOutliers,
+                    snapAfterStart: true, omniMapOnly: true
+                )
+            }
             guard !Task.isCancelled, self.isRunning, self.detectedFloor == floor,
                   let t = built as? BlePositionTracker else { return }
             self.startTracker(floor, map: map, tracker: t)

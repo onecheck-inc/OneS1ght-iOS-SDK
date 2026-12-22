@@ -158,6 +158,20 @@ final class GridHmmSettings {
     /// 기본은 끈다 — 끄면 계산은 Android 와 한 자리도 다르지 않다(엔진 일치 시험이 그대로 맞는다). BleFloorProvider 가 iOS 에서 켠다.
     var excludePersistentOutliers: Bool = false
 
+    /// (iOS 만) 첫 자리를 잡은 뒤 [GridHmmConstants.startSnapTicks](약 3초) 동안은 점을 다듬지 않고 고른 자리에 바로 붙인다
+    /// (PositionPicker · PositionStabilizer). 그동안은 서 있을 때의 느린 이동 · 멈춤 고정을 하지 않는다. 켠 직후 틀린 첫 자리에서
+    /// 점이 천천히 기어오는 것을 막는다. 그 뒤로는 예전과 같다.
+    /// 기본은 끈다 — 끄면 계산은 Android 와 한 자리도 다르지 않다(엔진 일치 시험이 그대로 맞는다). BleFloorProvider 가 iOS 에서 켠다.
+    var snapAfterStart: Bool = false
+
+    /// (iOS 만) 좌표 계산과 방향 찾기에 네 방향 평균 지도만 쓴다 — 방향별 지도를 섞지 않는다([robustDirectionalBlend] 가 0).
+    /// 한 방향으로 잠깐 서서 모은 값은 흔들림이 커서, 섞으면 오히려 자리를 틀리게 고른다.
+    /// 기본은 끈다 — 끄면 계산은 Android 와 한 자리도 다르지 않다. BleFloorProvider 가 iOS 에서 켠다.
+    var omniMapOnly: Bool = false
+
+    /// robustLikelihood 를 켠 때 방향별 지도의 비중. [omniMapOnly] 면 0, 아니면 [GridHmmConstants.robustDirectionalBlend].
+    var robustDirectionalBlend: Double { omniMapOnly ? 0.0 : GridHmmConstants.robustDirectionalBlend }
+
     func effectiveResidualCapDb() -> Double {
         residualCapDb.kCoerceIn(GridHmmConstants.minResidualCapDb, GridHmmConstants.maxResidualCapDb)
     }
@@ -248,6 +262,9 @@ enum GridHmmConstants {
 
     /// 시작 직후 처음 4번 반영(약 0.4초)까지는 점을 다듬지 않고 바로 붙인다 — 틀린 첫 자리에서 천천히 기어오는 것을 막는다. PositionStabilizer 도 같이 쓴다.
     static let initSnapTicks = 4
+
+    /// (iOS 만) 첫 자리를 잡은 뒤 이만큼 tick(약 3초)은 점을 바로 붙인다 — [GridHmmSettings.snapAfterStart] 가 쓴다.
+    static let startSnapTicks = 27
 
     /// 먼 곳이 몇 배 이겨야 옮기나 — 서 있을 때 1.45배 · 움직일 때 1.30배. 몇 tick 연속이어야 하는지는 [GridHmmTuning.farJumpStreakStill].
     static let farJumpRatioStill = 1.45

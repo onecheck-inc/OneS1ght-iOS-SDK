@@ -207,7 +207,7 @@ final class HeadingAutoLock {
         let bleTemper = isStationary
             ? tuning.temperBleStationary
             : tuning.temperBleWalking / Double(Swift.max(tuning.walkingBleEveryTicks, 1))
-        let bleBlend = settings.robustLikelihood ? GridHmmConstants.robustDirectionalBlend : tuning.directionalBlend
+        let bleBlend = settings.robustLikelihood ? settings.robustDirectionalBlend : tuning.directionalBlend
         var globalMaxL = -Double.infinity
         for h in 0..<K {
             for c in 0..<n { logL[h][c] = 0.0 }
