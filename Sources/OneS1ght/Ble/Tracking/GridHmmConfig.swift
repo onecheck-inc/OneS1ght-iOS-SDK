@@ -169,6 +169,12 @@ final class GridHmmSettings {
     /// 기본은 끈다 — 끄면 계산은 Android 와 한 자리도 다르지 않다. BleFloorProvider 가 iOS 에서 켠다.
     var omniMapOnly: Bool = false
 
+    /// (iOS 만) 걷는 동안 점이 tick 마다 갈 수 있는 최대 거리를 [PositionStabilizer.maxStepWalkFastM] 으로 올린다.
+    /// 계산이 실제로는 0.1초보다 조금 길게 돌아, 0.12 m/tick 은 초속 1.1 m 쯤이다 — 그보다 빨리 걸으면 점이 뒤처진다.
+    /// 걸음 없이 흔들릴 때 · 서 있을 때의 한도는 그대로다.
+    /// 기본은 끈다 — 끄면 계산은 Android 와 한 자리도 다르지 않다. BleFloorProvider 가 iOS 에서 켠다.
+    var fastWalkCap: Bool = false
+
     /// robustLikelihood 를 켠 때 방향별 지도의 비중. [omniMapOnly] 면 0, 아니면 [GridHmmConstants.robustDirectionalBlend].
     var robustDirectionalBlend: Double { omniMapOnly ? 0.0 : GridHmmConstants.robustDirectionalBlend }
 

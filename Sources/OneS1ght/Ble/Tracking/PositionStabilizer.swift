@@ -32,6 +32,10 @@ final class PositionStabilizer {
     static let maxStepMoveM = 0.09
     static let maxStepStillM = 0.05
 
+    /// (iOS 만) 걷는 동안의 한도를 올린 값 — `GridHmmSettings.fastWalkCap` 을 켰을 때 [maxStepWalkM] 대신 쓴다.
+    /// 초속 1.4 m 쯤(보통 걸음)까지 점이 따라간다.
+    static let maxStepWalkFastM = 0.157
+
     static let sparseLpfWalkBaseAlpha = 0.42
     static let sparseLpfWalkGainAlpha = 0.36
     static let sparseLpfMoveBaseAlpha = 0.32
@@ -81,17 +85,21 @@ final class PositionStabilizer {
 
     /// (iOS 만) 첫 자리를 잡은 뒤 얼마 동안은 다듬지 않고 바로 붙인다 — `GridHmmSettings.snapAfterStart`. 끄면(기본) Android 와 같다.
     private let snapAfterStart: Bool
+    /// (iOS 만) 걷는 동안의 한도를 올린다 — `GridHmmSettings.fastWalkCap`. 끄면(기본) Android 와 같다.
+    private let fastWalkCap: Bool
     /// 첫 자리를 잡은 뒤 지난 tick 수.
     private var ticksSinceFirstFix = 0
 
     init(
         index: RadioMapIndex,
         useWallLogic: Bool = PositionStabilizer.defaultUseWallLogic,
-        snapAfterStart: Bool = false
+        snapAfterStart: Bool = false,
+        fastWalkCap: Bool = false
     ) {
         self.index = index
         self.useWallLogic = useWallLogic
         self.snapAfterStart = snapAfterStart
+        self.fastWalkCap = fastWalkCap
         losClusterRadiusM = PositionStabilizer.losClusterRadiusM
             * KMath.max(1.0, index.gridSizeM / GridHmmConstants.baseGridSizeM)
 
@@ -269,7 +277,8 @@ final class PositionStabilizer {
                     }
                 } else {
                     alpha = PositionStabilizer.lpfWalkBaseAlpha + PositionStabilizer.lpfWalkGainAlpha * sharpness
-                    maxStepM = motion == .walking ? PositionStabilizer.maxStepWalkM : PositionStabilizer.maxStepMoveM
+                    let walkStepM = fastWalkCap ? PositionStabilizer.maxStepWalkFastM : PositionStabilizer.maxStepWalkM
+                    maxStepM = motion == .walking ? walkStepM : PositionStabilizer.maxStepMoveM
                 }
                 lastAlpha = alpha
 

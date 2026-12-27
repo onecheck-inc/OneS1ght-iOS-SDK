@@ -162,7 +162,8 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
     }
 
     #if canImport(CoreMotion) && os(iOS)
-    private static let defaultMotion: (() -> MotionSource)? = { CoreMotionPdrTracker() }
+    // compassWhileWalking(걷는 동안에도 나침반으로 도면 기준 방향을 다시 맞춤) — iOS 만 켠다.
+    private static let defaultMotion: (() -> MotionSource)? = { CoreMotionPdrTracker(compassWhileWalking: true) }
     #else
     private static let defaultMotion: (() -> MotionSource)? = nil
     #endif
@@ -400,10 +401,11 @@ final class BleFloorProvider: PositioningProvider, BleAnchorsReloadable, Positio
             let source = makeMotion()
             let excludeOutliers = self.matchByName   // ③ — iOS 만 켠다
             let built = await compute {
-                // snapAfterStart(켠 직후 약 3초는 점을 바로 붙임) · omniMapOnly(네 방향 평균 지도만 씀) — iOS 만 켠다.
+                // snapAfterStart(켠 직후 약 3초는 점을 바로 붙임) · omniMapOnly(네 방향 평균 지도만 씀)
+                // · fastWalkCap(걷는 동안 점의 속도 한도를 올림) — iOS 만 켠다.
                 BlePositionTracker(
                     map: map, motion: source, excludeOutliers: excludeOutliers,
-                    snapAfterStart: true, omniMapOnly: true
+                    snapAfterStart: true, omniMapOnly: true, fastWalkCap: true
                 )
             }
             guard !Task.isCancelled, self.isRunning, self.detectedFloor == floor,

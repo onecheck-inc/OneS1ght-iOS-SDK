@@ -22,6 +22,12 @@
 //  · 스레드: CoreMotion 값은 메인 큐로 받는다. 엔진도 메인에서 부른다 — Android 의 @Synchronized·@Volatile 자리.
 //  · 센서 값이 들어오는 입구(`onGameRotation`·`onMagRotation`·`onAccelerometer`)는 CoreMotion 을 모른다 —
 //    맥 테스트가 같은 입구로 값을 넣는다. CoreMotion 코드는 iOS 에서만 컴파일한다.
+//  · (iOS 만) 걷는 동안에도 나침반으로 방향 다시 맞추기 — `compassWhileWalking`. 켠 자리의 3초 값만 믿지 않는다:
+//    그 자리에서 나침반이 틀어져 있으면 도면 기준 각이 끝까지 그만큼 어긋난다. 나침반이 틀어지는 정도는 자리마다
+//    달라서, 걸으며 지나온 여러 자리의 값을 평균 내면 한 자리 값보다 덜 틀린다. 그래서 걸음마다 그 걸음 동안의
+//    「자력계 기준 − 자이로 기준」(`CompassNorthSeed.frameYawDeg`) 평균 쪽으로 도면 기준 각을 조금씩 옮긴다.
+//    서 있는 동안의 값은 쓰지 않는다(한 자리 값만 쌓인다). 나침반(켠 뒤 3초)으로 방향을 정한 때에만 하고,
+//    걸으면서 찾았거나 손으로 맞춘 방향은 건드리지 않는다. 끄면(기본) 계산이 Android 와 한 자리도 다르지 않다.
 //
 
 import Foundation
@@ -44,10 +50,23 @@ final class CoreMotionPdrTracker: MotionSource {
 
     static let stationaryAfterMs: Int64 = MotionTiming.stationaryAfterMs
 
+    /// (compassWhileWalking) 걸음 하나가 도면 기준 각을 나침반 쪽으로 옮기는 몫을 정하는 거리(m) —
+    /// 이만큼 걸으면 남은 차이의 약 63% 를 옮긴다.
+    static let compassFollowDistM = 40.0
+    /// (compassWhileWalking) 켠 자리 3초 값의 무게(걸음 수로 친 값). 걷기 시작한 직후에는
+    /// 「켠 자리 값 + 그동안의 걸음」 평균으로 맞추고, 그 몫이 `compassFollowDistM` 의 몫보다 작아지면 그쪽을 쓴다.
+    static let compassSeedSteps = 5.0
+
     /// Android SENSOR_DELAY_GAME(20,000 µs) — 게임 회전·가속도.
     static let gameIntervalS: TimeInterval = 0.020
     /// Android SENSOR_DELAY_UI(66,667 µs) — 자북 기준 회전.
     static let uiIntervalS: TimeInterval = 0.066667
+
+    /// (compassWhileWalking) 걸음 하나가 남은 방향 차이 가운데 옮기는 몫(0~1).
+    /// 처음에는 평균의 몫(1 / (켠 자리 무게 + 지금까지 걸음 + 1)), 그 몫이 거리로 정한 몫보다 작아지면 거리 쪽.
+    static func compassFollowGain(stepLengthM: Double, stepsSoFar: Int) -> Double {
+        max(1.0 - exp(-stepLengthM / compassFollowDistM), 1.0 / (compassSeedSteps + Double(stepsSoFar) + 1.0))
+    }
 
     /// 걸음 하나의 길이(m) — Weinberg 식. 1초 창의 가속도 크기 흔들림으로 보폭을 잰다.
     static func weinbergStepLength(accelMax: Double, accelMin: Double, scale: Double) -> Double {
@@ -107,6 +126,17 @@ final class CoreMotionPdrTracker: MotionSource {
 
     private var compassSeed: CompassNorthSeed?
 
+    /// 걷는 동안에도 나침반으로 도면 기준 각을 다시 맞출지(파일 머리말). 기본은 끈다.
+    private let compassWhileWalking: Bool
+    /// 도면 기준 각을 나침반(켠 뒤 3초)으로 정했는가.
+    private var seededByCompass = false
+    /// 이번 걸음 동안 모은 「자력계 기준 − 자이로 기준」.
+    private var walkYawSin = 0.0
+    private var walkYawCos = 0.0
+    private var walkYawSamples = 0
+    /// 걸으면서 도면 기준 각을 옮긴 걸음 수.
+    private(set) var compassFollowSteps = 0
+
     /// 도면 위쪽을 볼 때의 나침반 값(°). 모르면 NaN.
     private(set) var compassOffsetDeg: Double = Double.nan
 
@@ -140,9 +170,15 @@ final class CoreMotionPdrTracker: MotionSource {
     /// - Parameters:
     ///   - clock: 지금(단조 시계 ms). 나침반 맞춤 시간 재기에 쓴다.
     ///   - sensorsForTesting: 테스트 전용 — 센서 유무를 정하고 CoreMotion 은 켜지 않는다.
-    init(clock: @escaping () -> Int64 = BleClock.nowMs, sensorsForTesting: (game: Bool, mag: Bool)? = nil) {
+    ///   - compassWhileWalking: 걷는 동안에도 나침반으로 도면 기준 각을 다시 맞출지(파일 머리말). 기본은 끈다.
+    init(
+        clock: @escaping () -> Int64 = BleClock.nowMs,
+        sensorsForTesting: (game: Bool, mag: Bool)? = nil,
+        compassWhileWalking: Bool = false
+    ) {
         self.clock = clock
         self.sensorsForTesting = sensorsForTesting
+        self.compassWhileWalking = compassWhileWalking
     }
 
     deinit {
@@ -176,6 +212,9 @@ final class CoreMotionPdrTracker: MotionSource {
         offsetDeg = 0.0
         headingConfirmed = false
         manuallyAligned = false
+        seededByCompass = false
+        clearWalkYaw()
+        compassFollowSteps = 0
         hwStepCount = 0
         detector.reset()
         hasGameR = false
@@ -229,6 +268,7 @@ final class CoreMotionPdrTracker: MotionSource {
         if gyroHeadingDeg.isNaN { return false }
         offsetDeg = PdrMath.norm180(-gyroHeadingDeg)
         compassSeed = nil
+        seededByCompass = false
         headingConfirmed = true
         manuallyAligned = true
         return true
@@ -241,6 +281,7 @@ final class CoreMotionPdrTracker: MotionSource {
     func confirmHeadingAuto(newOffsetDeg: Double) {
         offsetDeg = PdrMath.norm180(newOffsetDeg)
         compassSeed = nil
+        seededByCompass = false
         headingConfirmed = true
     }
 
@@ -298,7 +339,10 @@ final class CoreMotionPdrTracker: MotionSource {
     }
 
     private func feedCompass() {
-        guard let seed = compassSeed else { return }
+        guard let seed = compassSeed else {
+            collectWalkYaw()
+            return
+        }
         let yaw: Double
         if usesGameRotation {
             if !hasGameR { return }
@@ -314,7 +358,41 @@ final class CoreMotionPdrTracker: MotionSource {
         }
         if off.isNaN { return }
         offsetDeg = off
+        seededByCompass = true
         if !headingConfirmed { headingConfirmed = true }
+    }
+
+    // MARK: - 걷는 동안 나침반으로 다시 맞추기 (compassWhileWalking)
+
+    private var followsCompass: Bool {
+        compassWhileWalking && seededByCompass && compassSeed == nil && usesGameRotation
+    }
+
+    private func clearWalkYaw() {
+        walkYawSin = 0.0
+        walkYawCos = 0.0
+        walkYawSamples = 0
+    }
+
+    /// 걷는 동안(마지막 걸음 뒤 `stationaryAfterMs` 안)의 나침반 샘플 하나를 모은다. 빨리 도는 동안의 값은 버린다.
+    private func collectWalkYaw() {
+        guard followsCompass, hasGameR else { return }
+        if lastStepMs <= 0 || clock() - lastStepMs >= Self.stationaryAfterMs { return }
+        if yawRateDps > CompassNorthSeed.maxTurnDps { return }
+        let r = PdrMath.toRadians(CompassNorthSeed.frameYawDeg(rMag: magR, rGame: gameR))
+        walkYawSin += sin(r)
+        walkYawCos += cos(r)
+        walkYawSamples += 1
+    }
+
+    /// 걸음 하나 — 그 걸음 동안 모은 나침반 값 쪽으로 도면 기준 각을 조금 옮긴다.
+    private func followCompass(stepLengthM: Double) {
+        defer { clearWalkYaw() }
+        guard followsCompass, walkYawSamples > 0 else { return }
+        let target = PdrMath.norm180(PdrMath.toDegrees(atan2(walkYawSin, walkYawCos)) - compassOffsetDeg)
+        let gain = Self.compassFollowGain(stepLengthM: stepLengthM, stepsSoFar: compassFollowSteps)
+        offsetDeg = PdrMath.norm180(offsetDeg + gain * PdrMath.norm180(target - offsetDeg))
+        compassFollowSteps += 1
     }
 
     private func onStep(_ st: StepDetector.Step) {
@@ -323,6 +401,7 @@ final class CoreMotionPdrTracker: MotionSource {
         pdrX += length * sin(rad)
         pdrY += length * cos(rad)
         stepCount += 1
+        followCompass(stepLengthM: length)
         lastStepMs = st.timeMs
         pending.append(StepEvent(timeMs: st.timeMs, lengthM: length, mapHeadingDeg: st.mapHeadingDeg,
                                  rawGyroDeg: st.rawGyroDeg))

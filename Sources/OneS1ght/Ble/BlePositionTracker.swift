@@ -18,6 +18,10 @@
 //    시간을 줄인다. 끄면 계산이 Android 와 한 자리도 다르지 않다.
 //  · (iOS 만) 네 방향 평균 지도만 쓰기 — `GridHmmSettings.omniMapOnly`. 방향별 지도를 섞지 않는다(좌표 계산 · 방향 찾기).
 //    끄면 계산이 Android 와 한 자리도 다르지 않다.
+//  · (iOS 만) 걷는 동안 점의 속도 한도 올리기 — `GridHmmSettings.fastWalkCap`. 빠르게 걸을 때 점이 뒤처지는 것을 줄인다
+//    (PositionStabilizer). 끄면 계산이 Android 와 한 자리도 다르지 않다.
+//  · (iOS 만) 걷는 동안에도 나침반으로 방향 다시 맞추기는 여기가 아니라 움직임 쪽에 있다 —
+//    `CoreMotionPdrTracker(compassWhileWalking:)`.
 //  · 한 스레드에서만 부른다. 만들기(칸 그래프·다듬기 표)는 칸 수에 따라 오래 걸리니 메인 스레드 밖에서 하고,
 //    만든 뒤에는 한 스레드(메인)에서만 쓴다.
 //
@@ -78,12 +82,14 @@ final class BlePositionTracker {
     ///   - excludeOutliers: 계속 어긋나는 기기를 스스로 뺄지(`GridHmmSettings.excludePersistentOutliers`). 기본은 끈다.
     ///   - snapAfterStart: 첫 자리를 잡은 뒤 약 3초 동안 점을 바로 붙일지(`GridHmmSettings.snapAfterStart`). 기본은 끈다.
     ///   - omniMapOnly: 네 방향 평균 지도만 쓸지(`GridHmmSettings.omniMapOnly`). 기본은 끈다.
+    ///   - fastWalkCap: 걷는 동안 점의 속도 한도를 올릴지(`GridHmmSettings.fastWalkCap`). 기본은 끈다.
     init(
         map: BleRadioMap,
         motion: MotionSource,
         excludeOutliers: Bool = false,
         snapAfterStart: Bool = false,
-        omniMapOnly: Bool = false
+        omniMapOnly: Bool = false,
+        fastWalkCap: Bool = false
     ) {
         self.map = map
         self.motion = motion
@@ -92,9 +98,10 @@ final class BlePositionTracker {
         settings.excludePersistentOutliers = excludeOutliers
         settings.snapAfterStart = snapAfterStart
         settings.omniMapOnly = omniMapOnly
+        settings.fastWalkCap = fastWalkCap
         outlierStreak = [Int](repeating: 0, count: index.anchorCount)
         engine = GridHmmEngine(index: index, settings: settings)
-        stabilizer = PositionStabilizer(index: index, snapAfterStart: snapAfterStart)
+        stabilizer = PositionStabilizer(index: index, snapAfterStart: snapAfterStart, fastWalkCap: fastWalkCap)
         autoLock = HeadingAutoLock(engine: engine)
         let windows = (0..<index.anchorCount).map { _ in RssiWindow() }
         self.windows = windows
